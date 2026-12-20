@@ -144,6 +144,12 @@ button:disabled{opacity:.4;cursor:default}
 .humbtn{background:var(--chip);border-color:var(--ink)}
 /* v0.10: recording a hum */
 .humbtn.on{background:var(--bad);border-color:var(--bad);color:#fff}
+/* v0.12: what Play plays */
+.mix{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0 0 10px}
+.mix button{color:var(--band-ink);border-color:var(--band2);font-size:15px;padding:0 6px}
+.mix button[aria-pressed=true]{background:var(--band2);border-color:var(--pear);color:var(--band-ink)}
+.mix button[aria-pressed=true]::before{content:'✓ ';color:var(--pear)}
+.mix button[aria-pressed=false]{opacity:.65;text-decoration:line-through}
 
 </style>
 </head>
@@ -154,7 +160,7 @@ button:disabled{opacity:.4;cursor:default}
 <section id="v-list">
   <header class="band">
     <div class="wrap">
-      <p class="kicker">Peartree Sketch Pad · v0.11</p>
+      <p class="kicker">Peartree Sketch Pad · v0.12</p>
       <h1>Your sketches</h1>
       <p class="lede">Catch a song idea: chords, a beat and a sound. Save it as a file for the studio when it's ready.</p>
       <button id="new" type="button" class="big">+ New sketch</button>
@@ -189,6 +195,11 @@ button:disabled{opacity:.4;cursor:default}
           <span class="lbl">Tempo</span>
           <div class="pair tempo"><button id="tdown" type="button" aria-label="Slower">−</button><b id="tempo">92</b><button id="tup" type="button" aria-label="Faster">+</button><button id="tap" type="button">Tap</button></div>
         </div>
+      </div>
+      <div class="mix" role="group" aria-label="What Play plays">
+        <button id="on-chords" type="button" aria-pressed="true">Chords</button>
+        <button id="on-drums" type="button" aria-pressed="true">Drums</button>
+        <button id="on-notes" type="button" aria-pressed="true">Notes</button>
       </div>
       <div class="partline">
         <input id="partname" class="partname" type="text" maxlength="24" aria-label="Part name" autocomplete="off">
@@ -2266,7 +2277,7 @@ Object.assign(MasterAudioEngine.prototype, {
 
 /* app.js: the sketch pad's screens. Sound comes from the studio's own synth and drums (studio.js) on host.js's engine. */
 (() => { /* its own scope: the studio code uses some of the same names */
-const SK_VERSION = 'v0.11';
+const SK_VERSION = 'v0.12';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const use = (name) => (window.claude && window.claude.use) ? window.claude.use(name).catch(() => null) : Promise.resolve(null);
@@ -2300,7 +2311,8 @@ const skNew = () => ({
   id: skId(), name: 'Untitled sketch', savedAt: Date.now(), key: { root: 9, scale: 'minor' }, tempo: 92, meter: { num: 4, den: 4 },
   chords: { parts: [{ id: 'p1', name: 'Verse', text: 'Am F C G' }], song: [{ pid: 'p1', rep: 2 }], sel: 0, mode: 'part', voicing: 'simple', octave: 0 },
   tones: { chords: { id: 'basic_warm_pad', levelDb: -8 }, melody: { id: 'lead_saw', levelDb: -8 } },
-  melody: [], drums: { kit: { src: 'pd', id: 'TR-808' }, on: true, genre: 'Hip-hop', groove: null, from: 0, len: 2, levelDb: 0 }, xy: []
+  melody: [], drums: { kit: { src: 'pd', id: 'TR-808' }, on: true, genre: 'Hip-hop', groove: null, from: 0, len: 2, levelDb: 0 }, xy: [],
+  play: { chords: true, notes: true } /* v0.12: what Play plays (the drums' own on/off is drums.on) */
 });
 const num = (x, lo, hi, d) => (typeof x === 'number' && Number.isFinite(x)) ? Math.min(hi, Math.max(lo, x)) : d;
 /* Everything loaded (from storage or a file) goes through here: unknown or broken fields fall back to the defaults. */
@@ -2323,6 +2335,7 @@ const skClean = (raw) => {
     drums: { kit: { src: kit.src, id: kit.id }, on: dr.on !== false, genre: typeof dr.genre === 'string' ? dr.genre.slice(0, 40) : d.drums.genre,
       groove: Number.isInteger(dr.groove) ? dr.groove : null, from: Math.round(num(dr.from, 0, 15, 0)), len: Math.round(num(dr.len, 1, 4, 2)), levelDb: num(dr.levelDb, -40, 6, 0) },
     /* pad moves: { t (beats from the song's start), k: 'p' (Play: y = brightness) or 's' (Shape), x, y (0..1) } or { t, k, up: 1 } (finger lifted) */
+    play: { chords: !(r.play && r.play.chords === false), notes: !(r.play && r.play.notes === false) },
     xy: Array.isArray(r.xy) ? r.xy.filter((m) => m && (m.k === 'p' || m.k === 's') && typeof m.t === 'number' && Number.isFinite(m.t)).slice(0, 5000)
       .map((m) => m.up ? { t: num(m.t, 0, 1e5, 0), k: m.k, up: 1 } : { t: num(m.t, 0, 1e5, 0), k: m.k, x: num(m.x, 0, 1, 0.5), y: num(m.y, 0, 1, 0.5) }) : []
   };
@@ -2396,7 +2409,11 @@ const sndTones = () => {
   const a = skTone(s.tones.chords.id), b = skTone(s.tones.melody.id);
   snd.chords.setTone(a, gsToneDefaultCut(a), gsToneDefaultRes(a)); snd.chords.setLevelDb(s.tones.chords.levelDb);
   snd.melody.setTone(b, gsToneDefaultCut(b), gsToneDefaultRes(b)); snd.melody.setLevelDb(s.tones.melody.levelDb);
+  sndMix();
 };
+/* v0.12: Chords off silences the chord progression's own path; the player keeps running, so it stays in step and the
+   tiles still light. (Turning the progression off and on would start it again from its first chord.) */
+const sndMix = () => { if (!snd.chords || !snd.chords.pLvl) return; snd.chords.pLvl.gain.setTargetAtTime(cur.play.chords ? 1 : 0, snd.engine.ctx.currentTime, 0.02); };
 const sndKit = async () => {
   const k = cur.drums.kit, key = k.src + '|' + k.id; snd.engine.setDrumsLevelDb(cur.drums.levelDb);
   gsDrums.set({ ...gsDrums.v, kit: { src: k.src, id: k.id }, rows: {}, levelDb: cur.drums.levelDb });
@@ -2435,7 +2452,7 @@ const sndRefresh = () => { if (!snd.playing) return; sndTones(); sndProg(true); 
 const preview = async (name) => {
   try { await sndStart(); } catch (err) { say(err.message); return; }
   sndTones(); const c = gsChordFromName(name); if (!c) return;
-  const sy = snd.chords, t = snd.engine.ctx.currentTime + 0.02, ov = sy._chordOv();
+  const sy = snd.chords, t = snd.engine.ctx.currentTime + 0.02, ov = cur.play.chords ? sy._chordOv() : { dest: sy.bus };
   gsChordNotes(c, cur.chords.voicing, cur.chords.octave, null).forEach((m) => sy._voice(m, 0.7, t, 0.7, true, ov));
 };
 
@@ -2503,6 +2520,8 @@ function drawSketch() {
   $('root-pick').innerHTML = GS_PC_NAMES.map((n, i) => '<button type="button" data-r="' + i + '" aria-pressed="' + (i === chRoot) + '">' + n + '</button>').join('');
   $('type-pick').innerHTML = SK_TYPES.map((sfx) => { const n = GS_PC_NAMES[chRoot] + sfx; return '<button type="button" class="pc" data-c="' + esc(n) + '">' + esc(pretty(n)) + '</button>'; }).join('');
   $('voicing').value = c.voicing; $('octave').textContent = (c.octave > 0 ? '+' : '') + c.octave;
+  /* what Play plays */
+  [['on-chords', s.play.chords], ['on-drums', s.drums.on], ['on-notes', s.play.notes]].forEach(([id, v]) => $(id).setAttribute('aria-pressed', v ? 'true' : 'false'));
   /* drums */
   $('drums-on').setAttribute('aria-pressed', s.drums.on); $('drums-on').textContent = s.drums.on ? 'On' : 'Off';
   $('genre').innerHTML = skGenres.map((g) => '<option' + (g === s.drums.genre ? ' selected' : '') + '>' + esc(g) + '</option>').join('');
@@ -2612,6 +2631,9 @@ on('voicing', 'change', () => { cur.chords.voicing = gsVoicingClean($('voicing')
 on('oct-down', 'click', () => { cur.chords.octave = Math.max(-2, cur.chords.octave - 1); changed(); });
 on('oct-up', 'click', () => { cur.chords.octave = Math.min(2, cur.chords.octave + 1); changed(); });
 on('drums-on', 'click', () => { cur.drums.on = !cur.drums.on; changed(); });
+on('on-drums', 'click', () => { cur.drums.on = !cur.drums.on; changed(); });
+on('on-chords', 'click', () => { cur.play.chords = !cur.play.chords; changed(); sndMix(); });
+on('on-notes', 'click', () => { cur.play.notes = !cur.play.notes; changed(); });
 on('genre', 'change', () => { cur.drums.genre = $('genre').value; const g = skGroovesOf(cur.drums.genre)[0]; if (g) cur.drums.groove = g.id; changed(); });
 on('gprev', 'click', () => act.groove(-1)); on('gnext', 'click', () => act.groove(1));
 on('kit', 'change', () => { const k = SK_KITS.find((x) => x.id === $('kit').value) || SK_KITS[0]; cur.drums.kit = { src: k.src, id: k.id }; changed({ quiet: true }); if (snd.engine) sndKit().catch(() => say('The drum kit didn\'t load.')); });
@@ -2733,7 +2755,7 @@ function padTick() {
   if (PAD.rec && b >= PAD.rec.from + PAD.rec.L) recEnd();
   /* recorded notes (not while a new Play take is replacing them) */
   const a = PAD.lastB == null ? Math.max(0, b) : PAD.lastB; PAD.lastB = Math.max(a, ahead);
-  if (ahead > a && !(PAD.rec && PAD.rec.k === 'p')) cur.melody.forEach((n) => {
+  if (ahead > a && cur.play.notes && !(PAD.rec && PAD.rec.k === 'p')) cur.melody.forEach((n) => {
     const q = n.t - (lp.song ? 0 : lp.off); if (q < 0 || q >= lp.L) return;
     for (let at = q + lp.L * Math.ceil((a - q) / lp.L); at < ahead; at += lp.L) {
       const t0 = e.clockOrigin + at * spb; if (t0 < now - 0.02) continue;
