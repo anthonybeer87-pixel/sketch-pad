@@ -155,6 +155,18 @@ button:disabled{opacity:.4;cursor:default}
 .prog .groove{margin:6px 0 10px}
 .prog .groove b{font-size:18px}
 .hold{min-height:44px;font-size:16px}
+/* v0.14 layer loops */
+.plen-row{align-items:center;gap:8px}
+.plen-row .lbl{font-weight:600;color:var(--soft)}
+.plen{display:flex;gap:6px}
+.plen button{min-width:44px;min-height:36px;padding:0 10px}
+.layers{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 8px}
+.chip.lay{min-height:40px;padding:0 14px;font-weight:600}
+.chip.lay i{font-style:normal;opacity:.6;margin-right:6px}
+.chip.lay[aria-pressed=true]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
+.chip.lay.off{opacity:.45;text-decoration:line-through}
+.chip.lay.solo{box-shadow:0 0 0 3px var(--pear)}
+.lbar{gap:8px}
 
 </style>
 </head>
@@ -165,7 +177,7 @@ button:disabled{opacity:.4;cursor:default}
 <section id="v-list">
   <header class="band">
     <div class="wrap">
-      <p class="kicker">Peartree Sketch Pad · v0.13</p>
+      <p class="kicker">Peartree Sketch Pad · v0.14</p>
       <h1>Your sketches</h1>
       <p class="lede">Catch a song idea: chords, a beat and a sound. Save it as a file for the studio when it's ready.</p>
       <button id="new" type="button" class="big">+ New sketch</button>
@@ -295,13 +307,30 @@ button:disabled{opacity:.4;cursor:default}
       </div>
       <div id="pad" class="pad" role="application" aria-label="XY pad"><canvas id="padc"></canvas></div>
       <p id="pad-hint" class="hint pad-hint"></p>
+      <div class="row plen-row">
+        <span class="lbl">Loop</span>
+        <div id="plen" class="seg plen" role="group" aria-label="Loop length in bars">
+          <button type="button" data-bars="1" aria-pressed="false">1</button>
+          <button type="button" data-bars="2" aria-pressed="false">2</button>
+          <button type="button" data-bars="4" aria-pressed="true">4</button>
+          <button type="button" data-bars="8" aria-pressed="false">8</button>
+        </div>
+        <span class="lbl">bars</span>
+      </div>
       <div class="row">
         <button id="rec" type="button" class="rec" aria-pressed="false">● Rec</button>
         <button id="hold" type="button" class="tog hold" aria-pressed="false">Hold</button>
         <span id="rec-info" class="rec-info"></span>
       </div>
-      <h2>Notes</h2>
-      <p class="hint">What Play plays. Tap a note to move, stretch or delete it; tap an empty spot to add one.</p>
+      <h2>Layers</h2>
+      <div id="layers" class="layers" role="group" aria-label="Layers"></div>
+      <div class="row lbar">
+        <button id="l-mute" type="button" class="tog" aria-pressed="false">Mute</button>
+        <button id="l-solo" type="button" class="tog" aria-pressed="false">Solo</button>
+        <button id="l-del" type="button" class="danger" hidden>Delete layer</button>
+      </div>
+      <h2 id="strip-title">Melody</h2>
+      <p id="strip-hint" class="hint"></p>
       <div id="strip" class="strip"><canvas id="stripc"></canvas></div>
       <div id="nbar" class="nbar" hidden>
         <b id="n-name"></b>
@@ -2294,7 +2323,7 @@ Object.assign(MasterAudioEngine.prototype, {
 
 /* app.js: the sketch pad's screens. Sound comes from the studio's own synth and drums (studio.js) on host.js's engine. */
 (() => { /* its own scope: the studio code uses some of the same names */
-const SK_VERSION = 'v0.13';
+const SK_VERSION = 'v0.14';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const use = (name) => (window.claude && window.claude.use) ? window.claude.use(name).catch(() => null) : Promise.resolve(null);
@@ -2304,6 +2333,10 @@ const use = (name) => (window.claude && window.claude.use) ? window.claude.use(n
 const SK_TONE_GROUPS = GS_SYNTH_GROUPS.map((g) => ({ label: g.label, fam: g.fam, items: g.items.filter((t) => !t.smp && !t.wt) })).filter((g) => g.items.length);
 const SK_TONES = SK_TONE_GROUPS.flatMap((g) => g.items);
 const skTone = (id, fb) => SK_TONES.find((t) => t.id === id) || SK_TONES.find((t) => t.id === fb) || SK_TONES[0];
+/* v0.13: pad programs (ROADMAP-pad.md step 1): leads are the studio's synth leads and two plucky keys; basses its
+   synth basses, played an octave lower. */
+const PAD_PROGS = { lead: ['lead_saw', 'tone_3', 'basic_square', 'lead_sync', 'tone_1', 'lib_synth_pluck', 'keys_bell'], bass: ['tone_2', 'tone_0', 'bass_pluck', 'bass_reese', 'bass_acid'] };
+const padFam = (id) => PAD_PROGS.bass.includes(id) ? 'bass' : PAD_PROGS.lead.includes(id) ? 'lead' : '';
 const SK_KITS = [{ src: 'pd', id: 'TR-808', name: 'TR-808' }, { src: 'pd', id: 'LM-2', name: 'LM-2' }];
 const SK_SCALES = [['major', 'Major'], ['minor', 'Minor']];
 const SK_LENS = [1, 2, 4, 0.5];
@@ -2329,7 +2362,8 @@ const skNew = () => ({
   chords: { parts: [{ id: 'p1', name: 'Verse', text: 'Am F C G' }], song: [{ pid: 'p1', rep: 2 }], sel: 0, mode: 'part', voicing: 'simple', octave: 0 },
   tones: { chords: { id: 'basic_warm_pad', levelDb: -8 }, melody: { id: 'lead_saw', levelDb: -8 } },
   melody: [], drums: { kit: { src: 'pd', id: 'TR-808' }, on: true, genre: 'Hip-hop', groove: null, from: 0, len: 2, levelDb: 0 }, xy: [],
-  play: { chords: true, notes: true } /* v0.12: what Play plays (the drums' own on/off is drums.on) */
+  play: { chords: true, notes: true, mel: true }, /* v0.12: what Play plays (the drums' own on/off is drums.on); v0.14 mel: the melody's own mute */
+  pad: { bars: 4, prog: 'lead_saw', layers: [] } /* v0.14 layer loops, see the pad section */
 });
 const num = (x, lo, hi, d) => (typeof x === 'number' && Number.isFinite(x)) ? Math.min(hi, Math.max(lo, x)) : d;
 /* Everything loaded (from storage or a file) goes through here: unknown or broken fields fall back to the defaults. */
@@ -2352,18 +2386,34 @@ const skClean = (raw) => {
     drums: { kit: { src: kit.src, id: kit.id }, on: dr.on !== false, genre: typeof dr.genre === 'string' ? dr.genre.slice(0, 40) : d.drums.genre,
       groove: Number.isInteger(dr.groove) ? dr.groove : null, from: Math.round(num(dr.from, 0, 15, 0)), len: Math.round(num(dr.len, 1, 4, 2)), levelDb: num(dr.levelDb, -40, 6, 0) },
     /* pad moves: { t (beats from the song's start), k: 'p' (Play: y = brightness) or 's' (Shape), x, y (0..1) } or { t, k, up: 1 } (finger lifted) */
-    play: { chords: !(r.play && r.play.chords === false), notes: !(r.play && r.play.notes === false) },
+    play: { chords: !(r.play && r.play.chords === false), notes: !(r.play && r.play.notes === false), mel: !(r.play && r.play.mel === false) },
+    pad: padClean(r.pad, tn.melody && tn.melody.id),
     xy: Array.isArray(r.xy) ? r.xy.filter((m) => m && (m.k === 'p' || m.k === 's') && typeof m.t === 'number' && Number.isFinite(m.t)).slice(0, 5000)
       .map((m) => m.up ? { t: num(m.t, 0, 1e5, 0), k: m.k, up: 1 } : { t: num(m.t, 0, 1e5, 0), k: m.k, x: num(m.x, 0, 1, 0.5), y: num(m.y, 0, 1, 0.5) }) : []
   };
 };
+/* v0.14: the pad's own sound, loop length and layers (sketches before v0.14 have none: the pad starts on the melody's sound if it's a pad sound) */
+const padClean = (raw, melId) => {
+  const p = raw && typeof raw === 'object' ? raw : {}, isProg = (id) => PAD_PROGS.lead.includes(id) || PAD_PROGS.bass.includes(id), ids = new Set();
+  const layers = (Array.isArray(p.layers) ? p.layers : []).filter((l) => l && (l.k === 'p' || l.k === 's')).slice(0, 8).map((l) => {
+    const L = [4, 8, 16, 32].includes(l.L) ? l.L : 16; let id = typeof l.id === 'string' && /^[A-Za-z0-9]{1,12}$/.test(l.id) ? l.id : layId(); if (ids.has(id)) id = layId(); ids.add(id);
+    const inL = (x) => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x < L;
+    return { id, k: l.k, prog: skTone(l.prog, 'lead_saw').id, L, mute: !!l.mute,
+      notes: l.k === 'p' && Array.isArray(l.notes) ? l.notes.filter((n) => n && inL(n.t) && [n.d, n.n, n.v].every((x) => typeof x === 'number' && Number.isFinite(x))).slice(0, 2000)
+        .map((n) => ({ t: n.t, d: num(n.d, 0.01, L, 0.25), n: Math.round(num(n.n, 12, 120, 60)), v: num(n.v, 0, 1, 0.8) })).sort((a, b) => a.t - b.t) : [],
+      moves: Array.isArray(l.moves) ? l.moves.filter((m) => m && inL(m.t)).slice(0, 5000).map((m) => m.up ? { t: m.t, up: 1 } : { t: m.t, x: num(m.x, 0, 1, 0.5), y: num(m.y, 0, 1, 0.5) }).sort((a, b) => a.t - b.t) : [] };
+  });
+  return { bars: [1, 2, 4, 8].includes(p.bars) ? p.bars : 4, prog: isProg(p.prog) ? p.prog : isProg(melId) ? melId : 'lead_saw', layers };
+};
+const layId = () => 'l' + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
 /* The file the studio imports (format gs-sketch v1, see ROADMAP.md) */
 const skFile = (s) => {
   const g = skGrooves.find((it) => it.id === s.drums.groove);
   return { app: 'Peartree Sketch Pad', format: 'gs-sketch', v: 1, name: s.name, savedAt: new Date(s.savedAt).toISOString(), key: s.key, tempo: s.tempo, meter: s.meter,
     chords: { parts: s.chords.parts, song: s.chords.song, voicing: s.chords.voicing, octave: s.chords.octave },
     tones: { chords: { id: s.tones.chords.id, levelDb: s.tones.chords.levelDb }, melody: { id: s.tones.melody.id, levelDb: s.tones.melody.levelDb } },
-    melody: s.melody, drums: { kit: s.drums.kit, on: s.drums.on, levelDb: s.drums.levelDb, groove: g ? { id: g.id, genre: g.genre, style: g.style, from: s.drums.from, len: s.drums.len } : null }, xy: s.xy };
+    melody: s.melody, drums: { kit: s.drums.kit, on: s.drums.on, levelDb: s.drums.levelDb, groove: g ? { id: g.id, genre: g.genre, style: g.style, from: s.drums.from, len: s.drums.len } : null }, xy: s.xy,
+    play: s.play, pad: s.pad };
 };
 
 /* ---------- storage: one document per sketch, private to the viewer (db); this device only if db isn't here ---------- */
@@ -2406,15 +2456,15 @@ const store = {
 
 /* ---------- sound ---------- */
 const snd = { engine: null, chords: null, melody: null, kitKey: '', starting: null, playing: false, map: [] };
+const sndRoute = (sy) => { sy.setRoute('direct'); [sy.toDirect, sy.pR.direct].forEach((g) => { g.disconnect(); g.connect(snd.shape.inp); }); return sy; };
 const sndStart = () => snd.starting || (snd.starting = (async () => {
   const e = snd.engine = new MasterAudioEngine();
   const rep = await e.start();
   if (e.ctx.state !== 'running') throw new Error('Sound is ' + e.ctx.state + '. Is the phone on silent?');
-  snd.chords = new GSSynth(e); snd.melody = new GSSynth(e);
-  [snd.chords, snd.melody].forEach((sy) => { sy.setRoute('direct'); });
-  /* v0.6: both synths go through the pad's Shape stage on their way to the master (the studio connects them straight to it) */
+  /* v0.6: the synths go through the pad's Shape stage on their way to the master (the studio connects them straight to it).
+     v0.14: snd.live is the pad's own sound; each note layer gets a synth of its own (snd.lay, made when first heard). */
   snd.shape = shapeMake(e);
-  [snd.chords, snd.melody].forEach((sy) => { [sy.toDirect, sy.pR.direct].forEach((g) => { g.disconnect(); g.connect(snd.shape.inp); }); });
+  snd.chords = sndRoute(new GSSynth(e)); snd.melody = sndRoute(new GSSynth(e)); snd.live = sndRoute(new GSSynth(e)); snd.lay = new Map();
   e.addTicker(padTick, 0);
   snd.chords.onChange = () => showNow();
   snd.chords.onProgEnd = () => { snd.playing = false; drawTransport(); };
@@ -2422,10 +2472,12 @@ const sndStart = () => snd.starting || (snd.starting = (async () => {
   return e;
 })().catch((err) => { snd.starting = null; throw err; }));
 const sndTones = () => {
-  if (!snd.chords) return; const s = cur; PAD.evIdx = { p: -2, s: -2 };
+  if (!snd.chords) return; const s = cur; PAD.lb = {}; PAD.shapeCur = undefined;
   const a = skTone(s.tones.chords.id), b = skTone(s.tones.melody.id);
   snd.chords.setTone(a, gsToneDefaultCut(a), gsToneDefaultRes(a)); snd.chords.setLevelDb(s.tones.chords.levelDb);
   snd.melody.setTone(b, gsToneDefaultCut(b), gsToneDefaultRes(b)); snd.melody.setLevelDb(s.tones.melody.levelDb);
+  const c = skTone(s.pad.prog); snd.live.setTone(c, gsToneDefaultCut(c), gsToneDefaultRes(c)); snd.live.setLevelDb(s.tones.melody.levelDb);
+  snd.lay.forEach((sy) => sy.setLevelDb(s.tones.melody.levelDb));
   sndMix();
 };
 /* v0.12: Chords off silences the chord progression's own path; the player keeps running, so it stays in step and the
@@ -2462,7 +2514,7 @@ const play = async () => {
   if (gsGroove.v.live) e.drumsStart();
   snd.playing = true; drawTransport();
 };
-const stop = () => { padRelease(); if (PAD.rec) recEnd(); if (snd.chords) { sndProg(false); snd.melody.panic(); shapeSet(null); } PAD.lastB = null; PAD.ghost = null; if (snd.engine) snd.engine.drumsStop(); gsGroove.set({ live: null }); snd.playing = false; drawTransport(); showNow(); };
+const stop = () => { padRelease(); if (PAD.rec) recEnd(); if (snd.chords) { sndProg(false); [snd.melody, snd.live, ...snd.lay.values()].forEach((sy) => sy.panic()); shapeSet(null); } PAD.lastB = null; PAD.ghost = null; PAD.shapeCur = null; PAD.lb = {}; PAD.tail = null; if (snd.engine) snd.engine.drumsStop(); gsGroove.set({ live: null }); snd.playing = false; drawTransport(); showNow(); };
 /* while playing, edits are heard from the next chord (the studio's progression keeps its place) */
 const sndRefresh = () => { if (!snd.playing) return; sndTones(); sndProg(true); sndGroove();
   const e = snd.engine; if (gsGroove.v.live && !e.drumsPlaying()) e.drumsStart(); if (!gsGroove.v.live && e.drumsPlaying()) e.drumsStop(); };
@@ -2501,6 +2553,7 @@ function drawList(note) {
 }
 function openSketch(s) {
   cur = skClean(s); selChord = -1; chRoot = cur.key.root; pick = null; delArm = 0; PAD.rec = null; PAD.held = null; PAD.xyVer++; PAD.clrArm = ''; NS.sel = null; NS.undo = [];
+  PAD.sel = 'mel'; PAD.solo = null; PAD.lb = {}; PAD.shapeCur = undefined; PAD.tail = null; PAD.delArm = ''; PAD.layHtml = ''; layTidy();
   if (cur.drums.groove === null || !skGrooves.some((g) => g.id === cur.drums.groove)) { const g = skGroovesOf(cur.drums.genre)[0] || skGrooves[0]; if (g) { cur.drums.groove = g.id; cur.drums.genre = g.genre; } }
   $('v-list').hidden = true; $('v-sketch').hidden = false; $('menu').hidden = true; $('saved').textContent = '';
   $('name').value = cur.name; drawSketch(); window.scrollTo(0, 0);
@@ -2695,7 +2748,8 @@ on('del', 'click', async () => {
    (left darker, right thinner, up more resonance and echo), back to normal when the finger lifts. Rec records one time
    round what Play plays: notes into cur.melody, moves into cur.xy (both in beats from the song's start), and plays them
    back on every later time round. */
-const PAD = { mode: 'play', hold: false, held: null, down: null, pending: null, rec: null, ghost: null, lastB: null, evIdx: { p: -2, s: -2 }, xyVer: 0, evs: null, evKey: '', clrArm: '', infoAt: 0 };
+const PAD = { mode: 'play', hold: false, held: null, down: null, pending: null, rec: null, ghost: null, lastB: null, evIdx: { p: -2, s: -2 }, xyVer: 0, evs: null, evKey: '', clrArm: '', infoAt: 0,
+  sel: 'mel', solo: null, lb: {}, shapeCur: null, tail: null, delArm: '', layHtml: '' };
 /* the Shape stage: in -> low-pass -> high-pass -> master, plus an echo (a dotted eighth) fed from after the filters */
 const shapeMake = (e) => {
   const c = e.ctx, inp = c.createGain(), lp = c.createBiquadFilter(), hp = c.createBiquadFilter(), send = c.createGain(), dl = c.createDelay(2), fb = c.createGain(), dark = c.createBiquadFilter(), wet = c.createGain();
@@ -2715,16 +2769,15 @@ const shapeSet = (xy) => {
   set(S.send.gain, xy ? y * 0.7 : 0); set(S.fb.gain, 0.3 + y * 0.35);
   S.dl.delayTime.setTargetAtTime(Math.min(1.9, 0.75 * 60 / (snd.engine.tempoBpm || 92)), t, 0.05);
 };
-/* Play mode: the melody sound's filter, from dark (bottom) to bright (top); lifted = the tone's own */
-const melBright = (y) => { const tn = skTone(cur.tones.melody.id); snd.melody.setFilter(250 * Math.pow(48, y), gsToneDefaultRes(tn)); };
-const melRestore = () => { const tn = skTone(cur.tones.melody.id); snd.melody.setFilter(gsToneDefaultCut(tn), gsToneDefaultRes(tn)); };
-/* the pad's notes: two octaves of the key and the top root, from the same note as the play-along strip */
-/* v0.13: pad programs (ROADMAP-pad.md step 1). For now a program is the melody sound plus the pad's range: until layer
-   loops (step 2) the pad still records into the one melody, so the notes play back on the sound they were played on.
-   Leads: the studio's synth leads and two plucky keys; basses: its synth basses, an octave lower. */
-const PAD_PROGS = { lead: ['lead_saw', 'tone_3', 'basic_square', 'lead_sync', 'tone_1', 'lib_synth_pluck', 'keys_bell'], bass: ['tone_2', 'tone_0', 'bass_pluck', 'bass_reese', 'bass_acid'] };
-const padFam = (id) => PAD_PROGS.bass.includes(id) ? 'bass' : PAD_PROGS.lead.includes(id) ? 'lead' : '';
-const padCols = () => { const sc = GS_ARP_SCALES[cur.key.scale], base = 60 + cur.key.root - (cur.key.root > 5 ? 12 : 0) - (padFam(cur.tones.melody.id) === 'bass' ? 12 : 0), out = [];
+/* Play mode: a synth's filter, from dark (bottom) to bright (top); lifted = the tone's own */
+const synBright = (sy, id, y) => { const tn = skTone(id); sy.setFilter(250 * Math.pow(48, y), gsToneDefaultRes(tn)); };
+const synRestore = (sy, id) => { const tn = skTone(id); sy.setFilter(gsToneDefaultCut(tn), gsToneDefaultRes(tn)); };
+const melBright = (y) => synBright(snd.melody, cur.tones.melody.id, y);
+const melRestore = () => synRestore(snd.melody, cur.tones.melody.id);
+const liveBright = (y) => synBright(snd.live, cur.pad.prog, y);
+const liveRestore = () => synRestore(snd.live, cur.pad.prog);
+/* the pad's notes: two octaves of the key and the top root, from the same note as the play-along strip; basses an octave lower */
+const padCols = (prog) => { const sc = GS_ARP_SCALES[cur.key.scale], base = 60 + cur.key.root - (cur.key.root > 5 ? 12 : 0) - (padFam(prog || cur.pad.prog) === 'bass' ? 12 : 0), out = [];
   for (let o = 0; o < 2; o++) sc.forEach((iv) => out.push(base + o * 12 + iv)); out.push(base + 24); return out; };
 
 /* what Play plays, in beats: its length, and where it starts in the song (part mode: after the parts before it) */
@@ -2738,63 +2791,113 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
 /* an absolute beat (since Play) -> beats from the song's start */
 const songT = (B, lp) => r3((lp.song ? 0 : lp.off) + (((B % lp.L) + lp.L) % lp.L));
 
-/* ---------- recording ---------- */
-const recStart = async () => {
-  if (!snd.playing) { await play(); if (!snd.playing) return; }
-  const lp = snd.loop; PAD.rec = { k: PAD.mode === 'play' ? 'p' : 's', from: Math.max(0, beatNow()), L: lp.L, off: lp.off, song: lp.song, notes: [], moves: [], open: null, lastB: -1 };
-  const d = PAD.down || PAD.held; if (d && d.k === PAD.rec.k) { if (d.k === 'p' && d.m != null) recNoteStart(d.m); const dn = PAD.down; PAD.down = PAD.down || { k: d.k }; recMove(d.x, d.y, false, true); PAD.down = dn; }
-  drawRec(); say('Recording one time round ' + (lp.song ? 'the song' : 'this part') + '. Tap ■ to stop sooner.', 4000);
+/* ---------- layers (v0.14, ROADMAP-pad.md step 2) ----------
+   cur.pad = { bars, prog, layers: [{ id, k: 'p' (notes) or 's' (Shape moves), prog, L (beats), notes: [{t, d, n, v}],
+   moves: [{t, x, y} or {t, up: 1}], mute }] }, t in beats round the layer's own loop, which counts from Play's first beat.
+   Each note layer plays on its own synth (its sound), so its brightness moves don't touch the others. */
+const PAD_MAX = 8, PAD_BARS = [1, 2, 4, 8];
+const layOf = (id) => (cur.pad.layers.find((l) => l.id === id) || null);
+const layName = (l) => (l.k === 's' ? 'Shape' : skTone(l.prog).name);
+/* who is heard: solo first; then the Notes switch (not for Shape layers); then each track's own mute. 'mel' = the song melody */
+const heard = (id) => {
+  if (PAD.solo) return PAD.solo === id; const l = id === 'mel' ? null : layOf(id); if (id !== 'mel' && !l) return false;
+  if (!(l && l.k === 's') && !cur.play.notes) return false; return l ? !l.mute : cur.play.mel;
 };
-const recNoteStart = (m) => { const R = PAD.rec; if (!R || R.k !== 'p' || !snd.playing) return; R.open = { n: m, B: Math.max(0, beatNow()), v: 0.8 }; };
-const recNoteEnd = (m) => { const R = PAD.rec; if (!R || !R.open || R.open.n !== m) return; const o = R.open; R.open = null;
-  R.notes.push({ t: songT(o.B, R), d: r3(Math.max(1 / 16, Math.min(R.from + R.L, beatNow()) - o.B)), n: o.n, v: o.v }); };
+const laySyn = (l) => {
+  const key = l.id + '|' + l.prog; let sy = snd.lay.get(key); if (sy) return sy;
+  sy = sndRoute(new GSSynth(snd.engine)); const t = skTone(l.prog); sy.setTone(t, gsToneDefaultCut(t), gsToneDefaultRes(t)); sy.setLevelDb(cur.tones.melody.levelDb);
+  snd.lay.set(key, sy); return sy;
+};
+/* synths of layers that are gone (deleted, undone, another sketch) */
+const layTidy = () => { if (!snd.lay) return; const keep = new Set(cur ? cur.pad.layers.map((l) => l.id + '|' + l.prog) : []);
+  snd.lay.forEach((sy, k) => { if (!keep.has(k)) { sy.destroy(); snd.lay.delete(k); } }); };
+
+/* ---------- recording: ● Rec records takes of the loop length, one straight after another, from the moment it's
+   pressed. When the loop comes round, a take with something new in it becomes a layer and plays from then on; Rec stays
+   on for the next one until tapped (or 8 layers). Changing the sound, the mode or the loop length starts a new take. ---------- */
+const padL = () => cur.pad.bars * 4;
+const takeNew = (from) => ({ k: PAD.mode === 'play' ? 'p' : 's', prog: cur.pad.prog, from, L: padL(), notes: [], moves: [], open: null, lastB: -1, fresh: 0 });
+const tq = (R, B) => { const v = r3(((B % R.L) + R.L) % R.L); return v >= R.L ? 0 : v; };
+/* where the finger (or Hold) is when a take starts; not "new" on its own */
+const takeCarry = (R) => { const d = PAD.down || PAD.held; if (d && d.k === R.k && d.x != null) R.moves.push({ t: tq(R, R.from), x: r3(d.x), y: r3(d.y) }); };
+const recStart = async () => {
+  if (cur.pad.layers.length >= PAD_MAX) { say('8 layers is the most. Delete one to record another.', 5000); return; }
+  if (!snd.playing) { await play(); if (!snd.playing) return; }
+  const R = PAD.rec = takeNew(Math.max(0, beatNow())); takeCarry(R);
+  const d = PAD.down || PAD.held; if (d && d.k === 'p' && R.k === 'p' && d.m != null) { PAD.tail = null; recNoteStart(d.m, R.from); }
+  drawRec(); drawPadInfo(); say('Recording a ' + R.L / 4 + '-bar layer. Each time round with something new adds another. Tap ■ to stop.', 5000);
+};
+const recNoteStart = (m, B) => { const R = PAD.rec; if (!R || R.k !== 'p' || !snd.playing) return; R.open = { n: m, B: B == null ? Math.max(R.from, beatNow()) : B, v: 0.8 }; R.fresh++; };
+const recNoteEnd = (m) => {
+  const R = PAD.rec;
+  if (R && R.open && R.open.n === m) { const o = R.open; R.open = null; R.notes.push({ t: tq(R, o.B), d: r3(Math.max(1 / 16, Math.min(R.from + R.L, beatNow()) - o.B)), n: o.n, v: o.v }); return; }
+  /* a note still held when its take became a layer: it ends where the finger lifts */
+  const T = PAD.tail; if (T && T.n === m) { PAD.tail = null; if (snd.engine) T.note.d = r3(Math.max(T.note.d, Math.min(T.L, beatNow() - T.B))); }
+};
 const recMove = (x, y, up, force) => {
   const R = PAD.rec; if (!R || !snd.playing || !PAD.down && !up || (PAD.down && PAD.down.k !== R.k)) return;
-  const B = Math.max(0, beatNow()); if (!up && !force && B - R.lastB < 1 / 32) return; R.lastB = B;
-  R.moves.push(up ? { t: songT(B, R), k: R.k, up: 1 } : { t: songT(B, R), k: R.k, x: r3(x), y: r3(y) });
+  const B = Math.max(R.from, beatNow()); if (!up && !force && B - R.lastB < 1 / 32) return; R.lastB = B; if (!up) R.fresh++;
+  R.moves.push(up ? { t: tq(R, B), up: 1 } : { t: tq(R, B), x: r3(x), y: r3(y) });
 };
-/* the take replaces what was recorded before in the stretch it covered (a take with nothing in it keeps the old one) */
-const recEnd = () => {
-  const R = PAD.rec; if (!R) return; PAD.rec = null;
-  if (R.open) recNoteEnd(R.open.n);
-  const span = Math.min(R.L, Math.max(0, beatNow() - R.from)), q0 = ((R.from % R.L) + R.L) % R.L, base = R.song ? 0 : R.off;
-  const covered = (t) => { const q = t - base; if (q < 0 || q >= R.L) return false; return (((q - q0) % R.L) + R.L) % R.L < span; };
-  if (R.k === 'p' && R.notes.length) { nsKeep(); NS.sel = null; cur.melody = cur.melody.filter((n) => !covered(n.t)).concat(R.notes).sort((a, b) => a.t - b.t).slice(0, 2000); }
-  if (R.moves.length) { cur.xy = cur.xy.filter((m) => m.k !== R.k || !covered(m.t)).concat(R.moves).sort((a, b) => a.t - b.t).slice(0, 5000); PAD.xyVer++; }
+/* a take ends at beat endB; it becomes a layer if anything new was played in it */
+const takeCommit = (R, endB) => {
+  if (R.open) { const o = R.open; R.open = null; const note = { t: tq(R, o.B), d: r3(Math.max(1 / 16, Math.min(R.L, endB - o.B))), n: o.n, v: o.v }; R.notes.push(note); PAD.tail = { n: o.n, B: o.B, L: R.L, note }; }
+  if (!R.fresh || !(R.notes.length || R.moves.some((m) => !m.up)) || cur.pad.layers.length >= PAD_MAX) return null;
+  const l = { id: layId(), k: R.k, prog: R.prog, L: R.L, notes: R.notes.sort((a, b) => a.t - b.t).slice(0, 2000), moves: R.moves.sort((a, b) => a.t - b.t).slice(0, 5000), mute: false };
+  nsKeep(); cur.pad.layers.push(l); if (l.k === 'p') { PAD.sel = l.id; NS.sel = null; }
+  changed({ quiet: true }); return l;
+};
+/* the next take, straight after (at beat B) */
+const recNext = (B) => {
+  if (cur.pad.layers.length >= PAD_MAX) { PAD.rec = null; say('That\'s 8 layers, the most. Rec stopped.', 5000); }
+  else { PAD.rec = takeNew(B); takeCarry(PAD.rec); }
   drawRec(); drawPadInfo();
-  if (R.notes.length || R.moves.length) changed({ quiet: true });
 };
+const recRoll = () => { const R = PAD.rec, B = R.from + R.L; takeCommit(R, B); recNext(B); };
+const recSplit = () => { const R = PAD.rec; if (!R || !snd.playing) return; const B = Math.max(R.from, beatNow()); takeCommit(R, B); recNext(B); };
+const recEnd = () => { const R = PAD.rec; if (!R) return; PAD.rec = null; takeCommit(R, snd.engine ? Math.max(R.from, beatNow()) : R.from); drawRec(); drawPadInfo(); };
 
 /* ---------- playback, every engine tick while playing ---------- */
-const padEvents = (lp) => { /* the moves in loop beats, by kind, sorted */
+const padEvents = (lp) => { /* the melody's old moves (sketches from v0.6 to v0.13) in loop beats, by kind, sorted */
   const key = PAD.xyVer + '|' + lp.L + '|' + lp.off + '|' + lp.song; if (PAD.evKey === key) return PAD.evs; PAD.evKey = key;
-  const ev = { p: [], s: [] }; cur.xy.forEach((m) => { const q = m.t - (lp.song ? 0 : lp.off); if (q >= 0 && q < lp.L) ev[m.k].push({ ...m, q }); });
-  ev.p.sort((a, b) => a.q - b.q); ev.s.sort((a, b) => a.q - b.q); return (PAD.evs = ev);
+  const ev = { p: [], s: [] }; cur.xy.forEach((m) => { const q = m.t - (lp.song ? 0 : lp.off); if (q >= 0 && q < lp.L) ev[m.k].push({ ...m, t: q }); });
+  ev.p.sort((a, b) => a.t - b.t); ev.s.sort((a, b) => a.t - b.t); return (PAD.evs = ev);
+};
+/* the latest move at or before p round the loop (or the last one, from the time round before) */
+const moveAt = (list, p) => { let m = null; for (let j = 0; j < list.length; j++) { if (list[j].t <= p) m = list[j]; else break; } return m || list[list.length - 1] || null; };
+/* notes that sit at off + q (0 <= q < L), looping every L beats from Play's first beat, scheduled between beats a and ahead */
+const schedNotes = (notes, L, off, sy, a, ahead) => {
+  const e = snd.engine, spb = 60 / (e.tempoBpm || 92), now = e.ctx.currentTime;
+  notes.forEach((n) => { const q = n.t - off; if (q < 0 || q >= L) return;
+    for (let at = q + L * Math.ceil((a - q) / L); at < ahead; at += L) { const t0 = e.clockOrigin + at * spb; if (t0 < now - 0.02) continue; sy._voice(n.n, n.v, Math.max(t0, now), Math.max(0.05, n.d * spb), true); } });
 };
 function padTick() {
   if (!cur || !snd.playing || !snd.loop) { PAD.lastB = null; return; }
-  const e = snd.engine, lp = snd.loop, spb = 60 / (e.tempoBpm || 92), now = e.ctx.currentTime, b = beatNow(), ahead = b + 0.12 / spb;
-  if (PAD.rec && b >= PAD.rec.from + PAD.rec.L) recEnd();
-  /* recorded notes (not while a new Play take is replacing them) */
-  const a = PAD.lastB == null ? Math.max(0, b) : PAD.lastB; PAD.lastB = Math.max(a, ahead);
-  if (ahead > a && cur.play.notes && !(PAD.rec && PAD.rec.k === 'p')) cur.melody.forEach((n) => {
-    const q = n.t - (lp.song ? 0 : lp.off); if (q < 0 || q >= lp.L) return;
-    for (let at = q + lp.L * Math.ceil((a - q) / lp.L); at < ahead; at += lp.L) {
-      const t0 = e.clockOrigin + at * spb; if (t0 < now - 0.02) continue;
-      snd.melody._voice(n.n, n.v, Math.max(t0, now), Math.max(0.05, n.d * spb), true);
-    }
+  const e = snd.engine, lp = snd.loop, spb = 60 / (e.tempoBpm || 92), b = beatNow(), ahead = b + 0.12 / spb, bb = Math.max(0, b);
+  if (PAD.rec && b >= PAD.rec.from + PAD.rec.L) recRoll();
+  const a = PAD.lastB == null ? bb : PAD.lastB; PAD.lastB = Math.max(a, ahead);
+  if (ahead > a) {
+    if (heard('mel')) schedNotes(cur.melody, lp.L, lp.song ? 0 : lp.off, snd.melody, a, ahead);
+    cur.pad.layers.forEach((l) => { if (l.k === 'p' && l.notes.length && heard(l.id)) schedNotes(l.notes, l.L, 0, laySyn(l), a, ahead); });
+  }
+  const ev = padEvents(lp), p = bb % lp.L;
+  /* the melody's old brightness moves */
+  const mp = heard('mel') ? moveAt(ev.p, p) : null; if (PAD.lb.mel !== mp) { PAD.lb.mel = mp; if (mp && !mp.up) melBright(mp.y); else melRestore(); }
+  /* each note layer's moves: its own sound's brightness (the dot shows the selected layer's) */
+  let redraw = false;
+  cur.pad.layers.forEach((l) => {
+    if (l.k !== 'p') return; const m = heard(l.id) ? moveAt(l.moves, bb % l.L) : null; if (PAD.lb[l.id] === m) return; PAD.lb[l.id] = m;
+    const sy = laySyn(l); if (m && !m.up) synBright(sy, l.prog, m.y); else synRestore(sy, l.prog);
+    if (PAD.mode === 'play' && PAD.sel === l.id) { PAD.ghost = m && !m.up ? m : null; redraw = true; }
   });
-  /* recorded moves: the latest one at or before here in the loop (or the last one, from the time round before) */
-  const ev = padEvents(lp), p = ((Math.max(0, b) % lp.L) + lp.L) % lp.L;
-  ['p', 's'].forEach((k) => {
-    const list = ev[k]; if ((PAD.down && PAD.down.k === k) || (PAD.rec && PAD.rec.k === k)) return;
-    let i = -1; for (let j = 0; j < list.length; j++) { if (list[j].q <= p) i = j; else break; } if (i < 0) i = list.length - 1;
-    if (PAD.evIdx[k] === i) return; PAD.evIdx[k] = i;
-    const m = list[i], live = m && !m.up;
-    if (k === 's') shapeSet(live ? m : null); else if (live) melBright(m.y); else melRestore();
-    if ((k === 's') === (PAD.mode === 'shape')) PAD.ghost = live ? m : null; /* the dot shows the moves of the mode on screen */
-    if (tab === 'pad') padDraw();
-  });
+  /* Shape: the finger wins; then the newest Shape layer that's on here; then the old moves */
+  if (!(PAD.down && PAD.down.k === 's') && !(PAD.held && PAD.held.k === 's')) {
+    let want = null;
+    for (let i = cur.pad.layers.length - 1; i >= 0 && !want; i--) { const l = cur.pad.layers[i]; if (l.k !== 's' || !heard(l.id)) continue; const m = moveAt(l.moves, bb % l.L); if (m && !m.up) want = m; }
+    if (!want && heard('mel')) { const m = moveAt(ev.s, p); if (m && !m.up) want = m; }
+    if (want !== PAD.shapeCur) { PAD.shapeCur = want; shapeSet(want); if (PAD.mode === 'shape') { PAD.ghost = want; redraw = true; } }
+  }
+  if (redraw && tab === 'pad') padDraw();
   if (PAD.rec && tab === 'pad' && performance.now() - PAD.infoAt > 250) drawPadInfo();
   else if (tab === 'pad' && performance.now() - NS.at > 66) drawStrip(); /* the playhead */
 }
@@ -2821,41 +2924,59 @@ function padDraw() {
     g.textAlign = 'center'; g.fillText('↑ resonance and echo', w / 2, 16);
   }
   const dot = (pt, r, fill) => { g.beginPath(); g.arc(pt.x * w, (1 - pt.y) * h, r, 0, Math.PI * 2); if (fill) { g.fillStyle = '#c8d83a'; g.fill(); } else { g.strokeStyle = 'rgba(200,216,58,.7)'; g.lineWidth = 3; g.stroke(); } };
-  if (PAD.ghost && !PAD.down) dot({ x: PAD.ghost.k === 'p' ? 0.5 : PAD.ghost.x, y: PAD.ghost.y }, 16, false);
+  if (PAD.ghost && !PAD.down) dot(PAD.ghost, 16, false);
   if (PAD.down) dot(PAD.down, 22, true); else if (PAD.held && PAD.held.x != null && (PAD.held.k === 's') === (PAD.mode === 'shape')) dot(PAD.held, 22, true);
 }
 function drawProg() {
-  const id = cur.tones.melody.id, f = padFam(id) || 'lead', t = skTone(id);
+  const id = cur.pad.prog, f = padFam(id) || 'lead', t = skTone(id);
   $('prog').hidden = PAD.mode !== 'play';
   $('pf-lead').setAttribute('aria-pressed', padFam(id) === 'lead'); $('pf-bass').setAttribute('aria-pressed', padFam(id) === 'bass');
   const list = PAD_PROGS[f], i = list.indexOf(id); $('pp-name').textContent = t.name + (i >= 0 ? ' · ' + (i + 1) + ' of ' + list.length : '');
 }
-const padProg = (id) => { padRelease(); cur.tones.melody.id = skTone(id).id; $('tone-mel').value = cur.tones.melody.id; changed({ quiet: true }); sndTones(); drawProg(); padDraw(); drawStrip();
-  if (snd.engine) { const c = padCols(), m = c[Math.floor(c.length / 2)]; snd.melody._voice(m, 0.8, snd.engine.ctx.currentTime + 0.01, 0.35, true); } };
-const progStep = (d) => { const id = cur.tones.melody.id, list = PAD_PROGS[padFam(id) || 'lead'], i = list.indexOf(id); padProg(list[((i < 0 ? 0 : i + d) + list.length) % list.length]); };
-on('pf-lead', 'click', () => { if (padFam(cur.tones.melody.id) !== 'lead') padProg(PAD_PROGS.lead[0]); });
-on('pf-bass', 'click', () => { if (padFam(cur.tones.melody.id) !== 'bass') padProg(PAD_PROGS.bass[0]); });
+/* v0.14: the pad's sound is its own (cur.pad.prog), no longer the melody's; layers keep the sound they were recorded on */
+const padProg = (id) => { padRelease(); cur.pad.prog = skTone(id).id; changed({ quiet: true }); sndTones(); recSplit(); drawProg(); padDraw();
+  if (snd.engine) { const c = padCols(), m = c[Math.floor(c.length / 2)]; snd.live._voice(m, 0.8, snd.engine.ctx.currentTime + 0.01, 0.35, true); } };
+const progStep = (d) => { const id = cur.pad.prog, list = PAD_PROGS[padFam(id) || 'lead'], i = list.indexOf(id); padProg(list[((i < 0 ? 0 : i + d) + list.length) % list.length]); };
+on('pf-lead', 'click', () => { if (padFam(cur.pad.prog) !== 'lead') padProg(PAD_PROGS.lead[0]); });
+on('pf-bass', 'click', () => { if (padFam(cur.pad.prog) !== 'bass') padProg(PAD_PROGS.bass[0]); });
 on('pp-prev', 'click', () => progStep(-1)); on('pp-next', 'click', () => progStep(1));
 function drawRec() { const r = !!PAD.rec; $('rec').textContent = r ? '■ Stop rec' : '● Rec'; $('rec').setAttribute('aria-pressed', r ? 'true' : 'false'); }
+/* the layer chips (Melody first), the selected one's Mute / Solo / Delete, and the strip's title */
+function drawLayers() {
+  if (PAD.sel !== 'mel' && !layOf(PAD.sel)) PAD.sel = 'mel';
+  if (PAD.solo && PAD.solo !== 'mel' && !layOf(PAD.solo)) PAD.solo = null;
+  const chip = (id, label, off) => '<button type="button" class="chip lay' + (off ? ' off' : '') + (PAD.solo === id ? ' solo' : '') + '" data-id="' + id + '" aria-pressed="' + (PAD.sel === id) + '">' + label + '</button>';
+  const html = chip('mel', 'Melody', !cur.play.mel) + cur.pad.layers.map((l, i) => chip(l.id, '<i>' + (i + 1) + '</i>' + esc(layName(l)), l.mute)).join('');
+  if (html !== PAD.layHtml) { PAD.layHtml = html; $('layers').innerHTML = html; }
+  const l = layOf(PAD.sel), muted = l ? l.mute : !cur.play.mel;
+  $('l-mute').textContent = muted ? 'Unmute' : 'Mute'; $('l-mute').setAttribute('aria-pressed', muted);
+  $('l-solo').textContent = PAD.solo === PAD.sel ? 'Unsolo' : 'Solo'; $('l-solo').setAttribute('aria-pressed', PAD.solo === PAD.sel);
+  $('l-del').hidden = !l; $('l-del').textContent = PAD.delArm && PAD.delArm === PAD.sel ? 'Tap again to delete' : 'Delete layer';
+  $('strip-title').textContent = l ? 'Layer ' + (cur.pad.layers.indexOf(l) + 1) + ' · ' + layName(l) + ' · ' + l.L / 4 + ' bar' + (l.L === 4 ? '' : 's') : 'Melody';
+  $('strip-hint').textContent = l ? (l.k === 's' ? 'A Shape layer moves the sound; it has no notes to edit. Mute, solo or delete it above.'
+    : 'This layer\'s notes, round its own loop. Tap a note to move, stretch or delete it; tap an empty spot to add one.')
+    : 'The song\'s melody: hummed notes land here. Tap a note to move, stretch or delete it; tap an empty spot to add one.';
+}
 function drawPadInfo() {
   if (!cur) return; PAD.infoAt = performance.now();
   $('pm-play').setAttribute('aria-pressed', PAD.mode === 'play'); $('pm-shape').setAttribute('aria-pressed', PAD.mode === 'shape'); drawProg(); drawHold();
-  $('pad-hint').textContent = PAD.mode === 'play' ? 'Slide across the notes of the key on the melody sound. Higher up is brighter.'
-    : 'Sweeps a filter and an echo over both synths: left darker, right thinner, higher up more resonance and echo. Let go and it goes back to normal.';
-  const R = PAD.rec, nm = cur.melody.length, ns = cur.xy.filter((m) => m.k === 's' && !m.up).length;
-  $('rec-info').textContent = R ? 'Recording ' + (PAD.mode === 'play' ? 'notes' : 'moves') + '… ' + Math.max(0, Math.min(100, Math.round((beatNow() - R.from) / R.L * 100))) + '%'
-    : (nm || ns) ? [nm ? nm + ' note' + (nm === 1 ? '' : 's') : '', ns ? 'shape moves' : ''].filter(Boolean).join(' and ') + ' recorded; they play along.' : 'Nothing recorded yet.';
-  $('clr-notes').textContent = PAD.clrArm === 'notes' ? 'Tap again to clear' : 'Clear notes'; $('clr-notes').disabled = !nm;
-  $('clr-moves').textContent = PAD.clrArm === 'moves' ? 'Tap again to clear' : 'Clear moves'; $('clr-moves').disabled = !cur.xy.length;
-  drawStrip();
+  $('plen').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.bars) === cur.pad.bars));
+  $('pad-hint').textContent = PAD.mode === 'play' ? 'Slide across the notes of the key. Higher up is brighter.'
+    : 'Sweeps a filter and an echo over everything: left darker, right thinner, higher up more resonance and echo. Let go and it goes back to normal.';
+  const R = PAD.rec, nl = cur.pad.layers.length;
+  $('rec-info').textContent = R ? 'Recording layer ' + (nl + 1) + '… ' + Math.max(0, Math.min(100, Math.round((beatNow() - R.from) / R.L * 100))) + '%'
+    : nl ? nl + ' layer' + (nl === 1 ? '' : 's') + ' looping along.' : 'Nothing recorded yet.';
+  $('clr-notes').textContent = PAD.clrArm === 'notes' ? 'Tap again to clear' : 'Clear melody'; $('clr-notes').disabled = !cur.melody.length;
+  $('clr-moves').textContent = PAD.clrArm === 'moves' ? 'Tap again to clear' : 'Clear old moves'; $('clr-moves').hidden = !cur.xy.length;
+  drawLayers(); drawStrip();
 }
 const padPos = (e) => { const r = $('pad').getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height)) }; };
 const padApply = (pt) => {
   const d = PAD.down; d.x = pt.x; d.y = pt.y;
   if (d.k === 'p') {
-    const cols = padCols(), m = cols[Math.min(cols.length - 1, Math.floor(pt.x * cols.length))]; melBright(pt.y);
+    const cols = padCols(), m = cols[Math.min(cols.length - 1, Math.floor(pt.x * cols.length))]; liveBright(pt.y);
     /* new note first, then let go of the old: legato on single-note tones, a fresh note on the others */
-    if (m !== d.m) { const prev = d.m; snd.melody.noteOn(m, 0.8); if (prev != null) { snd.melody.noteOff(prev); recNoteEnd(prev); } d.m = m; recNoteStart(m); }
+    if (m !== d.m) { const prev = d.m; snd.live.noteOn(m, 0.8); if (prev != null) { snd.live.noteOff(prev); recNoteEnd(prev); } d.m = m; recNoteStart(m); }
   } else shapeSet(pt);
   recMove(pt.x, pt.y, false, false); padDraw();
 };
@@ -2867,7 +2988,7 @@ on('pad', 'pointerdown', async (e) => {
   if (!snd.playing) sndTones();
   const k = PAD.mode === 'play' ? 'p' : 's', h = PAD.held && PAD.held.k === k ? PAD.held : null; if (PAD.held && !h) padRelease();
   PAD.held = null; /* a new touch takes over a held note: it glides or retriggers from it, as a slide would */
-  PAD.down = { id, k, m: h ? h.m : null, x: pt.x, y: pt.y }; PAD.ghost = null;
+  PAD.down = { id, k, m: h ? h.m : null, x: pt.x, y: pt.y }; if ((k === 's') === (PAD.mode === 'shape')) PAD.ghost = null;
   padApply(pt);
 });
 on('pad', 'pointermove', (e) => { if (PAD.down && PAD.down.id === e.pointerId) padApply(padPos(e)); });
@@ -2876,23 +2997,31 @@ const padUp = (e) => {
   const d = PAD.down; if (!d || d.id !== e.pointerId) return;
   if (PAD.hold) { PAD.down = null; PAD.held = { k: d.k, m: d.m, x: d.x, y: d.y }; padDraw(); return; } /* v0.13 Hold: keep sounding (or keep the effect) */
   recMove(0, 0, true, true); PAD.down = null;
-  if (d.k === 'p') { if (d.m != null) { snd.melody.noteOff(d.m); recNoteEnd(d.m); } melRestore(); } else shapeSet(null);
-  PAD.evIdx[d.k] = -2; padDraw();
+  if (d.k === 'p') { if (d.m != null) { snd.live.noteOff(d.m); recNoteEnd(d.m); } liveRestore(); } else { shapeSet(null); PAD.shapeCur = null; }
+  padDraw();
 };
 /* let go of what Hold kept */
 const padRelease = () => { const h = PAD.held; if (!h) return; PAD.held = null; if (!snd.engine) return;
   if (PAD.rec && PAD.rec.k === h.k && snd.playing) { PAD.down = { k: h.k }; recMove(0, 0, true, true); PAD.down = null; }
-  if (h.k === 'p') { if (h.m != null) { snd.melody.noteOff(h.m); recNoteEnd(h.m); } melRestore(); } else shapeSet(null);
-  PAD.evIdx[h.k] = -2; padDraw(); };
+  if (h.k === 'p') { if (h.m != null) { snd.live.noteOff(h.m); recNoteEnd(h.m); } liveRestore(); } else { shapeSet(null); PAD.shapeCur = null; }
+  padDraw(); };
 const drawHold = () => { $('hold').setAttribute('aria-pressed', PAD.hold ? 'true' : 'false'); };
 on('hold', 'click', () => { PAD.hold = !PAD.hold; if (!PAD.hold) padRelease(); drawHold(); });
 on('pad', 'pointerup', padUp); on('pad', 'pointercancel', padUp);
-const padMode = (m) => { if (PAD.mode === m) return; padRelease(); if (PAD.rec) recEnd(); PAD.mode = m; PAD.ghost = null; PAD.evIdx = { p: -2, s: -2 }; drawPadInfo(); padDraw(); };
+const padMode = (m) => { if (PAD.mode === m) return; padRelease(); PAD.mode = m; PAD.ghost = null; recSplit(); drawPadInfo(); padDraw(); };
 on('pm-play', 'click', () => padMode('play')); on('pm-shape', 'click', () => padMode('shape'));
 on('rec', 'click', () => { if (PAD.rec) recEnd(); else recStart(); });
+on('plen', 'click', (e) => { const b = e.target.closest('button[data-bars]'); if (!b) return; const n = Number(b.dataset.bars); if (!PAD_BARS.includes(n) || n === cur.pad.bars) return;
+  cur.pad.bars = n; changed({ quiet: true }); recSplit(); drawPadInfo(); });
+on('layers', 'click', (e) => { const b = e.target.closest('button[data-id]'); if (!b) return; PAD.sel = b.dataset.id; PAD.delArm = ''; NS.sel = null; PAD.ghost = null; drawPadInfo(); padDraw(); });
+on('l-mute', 'click', () => { const l = layOf(PAD.sel); if (l) l.mute = !l.mute; else cur.play.mel = !cur.play.mel; PAD.delArm = ''; changed({ quiet: true }); drawPadInfo(); });
+on('l-solo', 'click', () => { PAD.solo = PAD.solo === PAD.sel ? null : PAD.sel; PAD.delArm = ''; drawPadInfo(); });
+on('l-del', 'click', () => { const l = layOf(PAD.sel); if (!l) return; if (PAD.delArm !== l.id) { PAD.delArm = l.id; drawLayers(); return; }
+  PAD.delArm = ''; nsKeep(); cur.pad.layers = cur.pad.layers.filter((x) => x !== l); PAD.sel = 'mel'; NS.sel = null; layTidy(); changed({ quiet: true }); drawPadInfo();
+  say('Layer deleted. Undo (under the notes) brings it back.', 4000); });
 const clear = (what) => {
   if (PAD.clrArm !== what) { PAD.clrArm = what; drawPadInfo(); return; } PAD.clrArm = '';
-  if (what === 'notes') { nsKeep(); NS.sel = null; cur.melody = []; } else { cur.xy = []; PAD.xyVer++; PAD.ghost = null; shapeSet(null); }
+  if (what === 'notes') { nsKeep(); NS.sel = null; cur.melody = []; } else { cur.xy = []; PAD.xyVer++; PAD.ghost = null; shapeSet(null); PAD.shapeCur = null; }
   drawPadInfo(); padDraw(); changed({ quiet: true });
 };
 on('clr-notes', 'click', () => clear('notes')); on('clr-moves', 'click', () => clear('moves'));
@@ -2903,15 +3032,19 @@ window.addEventListener('resize', () => { padDraw(); drawStrip(); });
 const NS = { px: 28, row: 15, head: 20, grid: 0.25, sel: null, undo: [], rects: [], rows: [], at: 0 };
 const nsInKey = (m) => GS_ARP_SCALES[cur.key.scale].includes((((m - cur.key.root) % 12) + 12) % 12);
 /* the rows: notes of the key, low to high, covering the pad's range and every note shown (a note out of the key sits on the row below it) */
-const nsRowsFor = (notes) => { const cols = padCols(); let lo = cols[0], hi = cols[cols.length - 1];
+const nsRowsFor = (notes, prog) => { const cols = padCols(prog); let lo = cols[0], hi = cols[cols.length - 1];
   notes.forEach((n) => { lo = Math.min(lo, n.n); hi = Math.max(hi, n.n); });
   const out = []; for (let m = lo - 2; m <= hi + 2; m++) if (nsInKey(m)) out.push(m); return out; };
 const nsRowOf = (n) => { let i = 0; NS.rows.forEach((m, k) => { if (m <= n) i = k; }); return i; };
 const nsY = (i) => NS.head + (NS.rows.length - 1 - i) * NS.row;
-const nsView = () => { const lp = loopInfo(), base = lp.song ? 0 : lp.off; return { lp, base, vis: cur.melody.filter((n) => n.t >= base && n.t < base + lp.L) }; };
+/* v0.14: the track the strip shows: the song melody (what Play plays of it), or the selected layer (its own loop) */
+const nsTrack = () => { const l = PAD.sel !== 'mel' ? layOf(PAD.sel) : null;
+  if (l) return { l, shape: l.k === 's', notes: l.notes, set: (a) => { l.notes = a; }, L: l.L, base: 0, prog: l.prog, syn: () => laySyn(l) };
+  const lp = loopInfo(); return { l: null, shape: false, notes: cur.melody, set: (a) => { cur.melody = a; }, L: lp.L, base: lp.song ? 0 : lp.off, prog: cur.tones.melody.id, syn: () => snd.melody }; };
+const nsView = () => { const T = nsTrack(); return { T, lp: { L: T.L }, base: T.base, vis: T.notes.filter((n) => n.t >= T.base && n.t < T.base + T.L) }; };
 function drawStrip() {
   if (!cur || tab !== 'pad') return; NS.at = performance.now();
-  const { lp, base, vis } = nsView(); NS.rows = nsRowsFor(vis);
+  const { T, lp, base, vis } = nsView(); NS.rows = nsRowsFor(vis, T.prog);
   const box = $('strip'), cv = $('stripc'), dpr = window.devicePixelRatio || 1, w = Math.max(box.clientWidth, Math.ceil(lp.L * NS.px) + 8), h = NS.head + NS.rows.length * NS.row + 4;
   cv.style.width = w + 'px'; cv.style.height = h + 'px';
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
@@ -2919,23 +3052,24 @@ function drawStrip() {
   NS.rows.forEach((m, i) => { if (m % 12 === cur.key.root) { g.fillStyle = 'rgba(200,216,58,.08)'; g.fillRect(0, nsY(i), w, NS.row); } });
   for (let b = 0; b <= lp.L; b++) { g.fillStyle = b % 4 === 0 ? 'rgba(255,255,255,.2)' : 'rgba(255,255,255,.06)'; g.fillRect(X(b), NS.head - 4, 1, h - NS.head + 4); }
   g.font = '600 12px Archivo, system-ui, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
-  let at = 0; sndSeq().seq.forEach((q) => { g.fillStyle = '#bfb2cc'; g.fillText(gsChordShort(q.x.chord), X(at) + 3, 9); at += (q.x.len || 1) * 4; });
+  if (T.l) { g.fillStyle = '#bfb2cc'; for (let b = 0; b < lp.L; b += 4) g.fillText('bar ' + (b / 4 + 1), X(b) + 3, 9); }
+  else { let at = 0; sndSeq().seq.forEach((q) => { g.fillStyle = '#bfb2cc'; g.fillText(gsChordShort(q.x.chord), X(at) + 3, 9); at += (q.x.len || 1) * 4; }); }
   NS.rects = vis.map((n) => { const r = { x: X(n.t - base), y: nsY(nsRowOf(n.n)) + 1, w: Math.max(6, n.d * NS.px - 1), h: NS.row - 2, n };
     g.fillStyle = n === NS.sel ? '#c8d83a' : nsInKey(n.n) ? '#b79bd6' : '#e08a80'; g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 3); g.fill();
     if (n === NS.sel) { g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.stroke(); } return r; });
-  if (!vis.length) { g.fillStyle = '#bfb2cc'; g.textAlign = 'center'; g.fillText('No notes yet: ● Rec on the pad, Record a hum, or tap to add one.', Math.min(w, box.clientWidth) / 2, NS.head + (h - NS.head) / 2); }
+  if (!vis.length) { g.fillStyle = '#bfb2cc'; g.textAlign = 'center'; g.fillText(T.shape ? 'A Shape layer: moves, no notes.' : T.l ? 'No notes in this layer: tap to add one.' : 'No notes yet: Record a hum, or tap to add one.', Math.min(w, box.clientWidth) / 2, NS.head + (h - NS.head) / 2); }
   if (snd.playing && snd.loop) { const b = beatNow(); if (b >= 0) { g.fillStyle = '#c8d83a'; g.fillRect(X(b % lp.L), NS.head - 4, 2, h - NS.head + 4); } }
   drawNbar();
 }
 function drawNbar() {
-  const n = NS.sel && cur.melody.includes(NS.sel) ? NS.sel : null; if (!n) NS.sel = null; $('nbar').hidden = !n;
+  const n = NS.sel && nsTrack().notes.includes(NS.sel) ? NS.sel : null; if (!n) NS.sel = null; $('nbar').hidden = !n;
   $('n-undo').disabled = !NS.undo.length; $('n-tidy').disabled = !nsView().vis.length;
   if (!n) return; const { base } = nsView(), q = n.t - base;
   $('n-name').textContent = gsPcName(n.n) + (Math.floor(n.n / 12) - 1) + ' · bar ' + (Math.floor(q / 4) + 1) + ', beat ' + +((q % 4) + 1).toFixed(2) + ' · ' + +n.d.toFixed(2) + ' beat' + (n.d === 1 ? '' : 's');
 }
-const nsHear = async (n) => { try { await sndStart(); } catch (e) { return; } if (!snd.playing) sndTones(); snd.melody._voice(n.n, n.v || 0.8, snd.engine.ctx.currentTime + 0.01, Math.min(0.6, Math.max(0.15, n.d * 60 / cur.tempo)), true); };
-const nsKeep = () => { NS.undo.push(JSON.stringify(cur.melody)); if (NS.undo.length > 40) NS.undo.shift(); };
-const nsDone = () => { cur.melody.sort((a, b) => a.t - b.t); changed({ quiet: true }); drawPadInfo(); };
+const nsHear = async (n) => { try { await sndStart(); } catch (e) { return; } if (!snd.playing) sndTones(); nsTrack().syn()._voice(n.n, n.v || 0.8, snd.engine.ctx.currentTime + 0.01, Math.min(0.6, Math.max(0.15, n.d * 60 / cur.tempo)), true); };
+const nsKeep = () => { NS.undo.push(JSON.stringify({ m: cur.melody, l: cur.pad.layers })); if (NS.undo.length > 40) NS.undo.shift(); };
+const nsDone = () => { nsTrack().notes.sort((a, b) => a.t - b.t); changed({ quiet: true }); drawPadInfo(); };
 const nsEdit = (fn, hear) => { const n = NS.sel; if (!n) return; nsKeep(); fn(n, nsView()); nsDone(); if (hear && NS.sel) nsHear(NS.sel); };
 const G = NS.grid;
 on('stripc', 'click', (e) => {
@@ -2943,10 +3077,10 @@ on('stripc', 'click', (e) => {
   let hit = null, best = 1e9; NS.rects.forEach((k) => { if (x >= k.x - 6 && x <= k.x + k.w + 6 && y >= k.y - 4 && y <= k.y + k.h + 4) { const d = Math.abs(y - (k.y + k.h / 2)) * 3 + (x < k.x ? k.x - x : x > k.x + k.w ? x - k.x - k.w : 0); if (d < best) { best = d; hit = k.n; } } });
   if (hit) { NS.sel = NS.sel === hit ? null : hit; drawStrip(); if (NS.sel) nsHear(hit); return; }
   if (NS.sel) { NS.sel = null; drawStrip(); return; }
-  if (y < NS.head || cur.melody.length >= 2000) return;
-  const { lp, base } = nsView(), i = Math.max(0, Math.min(NS.rows.length - 1, NS.rows.length - 1 - Math.floor((y - NS.head) / NS.row)));
+  const { T, lp, base } = nsView(); if (y < NS.head || T.shape || T.notes.length >= 2000) return;
+  const i = Math.max(0, Math.min(NS.rows.length - 1, NS.rows.length - 1 - Math.floor((y - NS.head) / NS.row)));
   const n = { t: r3(base + Math.max(0, Math.min(lp.L - G, Math.floor((x - 4) / NS.px / G) * G))), d: 0.5, n: NS.rows[i], v: 0.8 };
-  nsKeep(); cur.melody.push(n); NS.sel = n; nsDone(); nsHear(n);
+  nsKeep(); T.notes.push(n); NS.sel = n; nsDone(); nsHear(n);
 });
 const nsMove = (d) => nsEdit((n, { lp, base }) => { const q = (n.t - base) / G, q2 = d > 0 ? Math.floor(q + 1e-6) + 1 : Math.ceil(q - 1e-6) - 1; n.t = r3(base + Math.max(0, Math.min(lp.L - G, q2 * G))); }, false);
 const nsPitch = (d) => nsEdit((n) => { let m = n.n; for (let k = 0; k < 12; k++) { m += d; if (nsInKey(m)) break; } n.n = Math.max(24, Math.min(108, m)); }, true);
@@ -2954,9 +3088,9 @@ const nsLen = (d) => nsEdit((n) => { n.d = r3(Math.max(G, Math.min(16, Math.roun
 on('n-left', 'click', () => nsMove(-1)); on('n-right', 'click', () => nsMove(1));
 on('n-up', 'click', () => nsPitch(1)); on('n-down', 'click', () => nsPitch(-1));
 on('n-short', 'click', () => nsLen(-1)); on('n-long', 'click', () => nsLen(1));
-on('n-del', 'click', () => { const n = NS.sel; if (!n) return; nsKeep(); cur.melody = cur.melody.filter((x) => x !== n); NS.sel = null; nsDone(); });
+on('n-del', 'click', () => { const n = NS.sel; if (!n) return; nsKeep(); const T = nsTrack(); T.set(T.notes.filter((x) => x !== n)); NS.sel = null; nsDone(); });
 on('n-done', 'click', () => { NS.sel = null; drawStrip(); });
-on('n-undo', 'click', () => { if (!NS.undo.length) return; cur.melody = JSON.parse(NS.undo.pop()); NS.sel = null; nsDone(); });
+on('n-undo', 'click', () => { if (!NS.undo.length) return; const u = JSON.parse(NS.undo.pop()); cur.melody = u.m; cur.pad.layers = u.l; NS.sel = null; layTidy(); PAD.lb = {}; nsDone(); });
 on('n-tidy', 'click', () => { const { lp, base, vis } = nsView(); if (!vis.length) return; nsKeep();
   vis.forEach((n) => { n.t = r3(base + Math.min(lp.L - G, Math.round((n.t - base) / G) * G)); n.d = r3(Math.max(G, Math.round(n.d / G) * G)); });
   nsDone(); say('Notes snapped to the nearest sixteenth. Undo puts them back.'); });
@@ -3004,7 +3138,7 @@ const humNotes = async (x, sr, onProgress) => {
   }
   const out = []; segs.forEach((q) => { const p = out[out.length - 1]; if (p && p.n === q.n && q.a - p.b <= 5) p.b = q.b; else out.push({ ...q }); });
   if (!out.length) return [];
-  const mid = out.map((q) => q.n).sort((a, b) => a - b)[out.length >> 1], cols = padCols(), shift = 12 * Math.round(((cols[0] + cols[cols.length - 1]) / 2 - mid) / 12);
+  const mid = out.map((q) => q.n).sort((a, b) => a - b)[out.length >> 1], cols = padCols(cur.tones.melody.id), shift = 12 * Math.round(((cols[0] + cols[cols.length - 1]) / 2 - mid) / 12);
   /* s: seconds from the start of the recording (a frame's middle), l: seconds long */
   return out.map((q) => ({ n: q.n + shift, s: (q.a * hop + win / 2) / sr, l: (q.b - q.a + 1) * hop / sr }));
 };
@@ -3024,7 +3158,7 @@ const humScan = async (x, sr, at, trimmed) => {
       notes.push({ t: r3(q.t), d: r3(q.d), n: q.n, v: 0.8 }); });
   if (!notes.length) { say('Your hum went past the end of the song.', 6000); return; }
   const last = notes[notes.length - 1], from = notes[0].t, to = last.t + last.d;
-  nsKeep(); NS.sel = null;
+  nsKeep(); NS.sel = null; PAD.sel = 'mel';
   cur.melody = cur.melody.filter((n) => n.t < from || n.t >= to).concat(notes).sort((a, b) => a.t - b.t).slice(0, 2000);
   nsDone();
   say(notes.length + ' note' + (notes.length === 1 ? '' : 's') + ' from your hum, in ' + keyName(cur.key) + (at ? ', where you sang them' : ', from the start of ' + (lp.song ? 'the song' : 'this part')) + '.'
@@ -3087,7 +3221,7 @@ const micStop = async (scan) => {
 on('hum-rec', 'click', () => { if (MIC.stream) micStop(true); else micStart(); });
 
 /* for tests (Playwright reads it); nothing in the page uses it */
-window.skDebug = { snd, store, PAD, NS, MIC, humScan, get cur() { return cur; } };
+window.skDebug = { snd, store, PAD, NS, MIC, humScan, clean: skClean, file: () => skFile(cur), get cur() { return cur; } };
 
 /* ---------- start ---------- */
 store.onList = (note) => { if (!cur) drawList(note); else if (note !== undefined && note) say(note); };
