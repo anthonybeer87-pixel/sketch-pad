@@ -163,6 +163,7 @@ button:disabled{opacity:.4;cursor:default}
 .layers{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 8px}
 .chip.lay{min-height:40px;padding:0 14px;font-weight:600}
 .chip.lay i{font-style:normal;opacity:.6;margin-right:6px}
+.chip.lay i::before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c,transparent);box-shadow:0 0 0 1px rgba(0,0,0,.3);margin-right:5px;vertical-align:0}
 .chip.lay[aria-pressed=true]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
 .chip.lay.off{opacity:.45;text-decoration:line-through}
 .chip.lay.solo{box-shadow:0 0 0 3px var(--pear)}
@@ -189,7 +190,7 @@ button:disabled{opacity:.4;cursor:default}
 <section id="v-list">
   <header class="band">
     <div class="wrap">
-      <p class="kicker">Peartree Sketch Pad · v0.19</p>
+      <p class="kicker">Peartree Sketch Pad · v0.20</p>
       <h1>Your sketches</h1>
       <p class="lede">Catch a song idea: chords, a beat and a sound. Save it as a file for the studio when it's ready.</p>
       <button id="new" type="button" class="big">+ New sketch</button>
@@ -2381,7 +2382,7 @@ Object.assign(MasterAudioEngine.prototype, {
 
 /* app.js: the sketch pad's screens. Sound comes from the studio's own synth and drums (studio.js) on host.js's engine. */
 (() => { /* its own scope: the studio code uses some of the same names */
-const SK_VERSION = 'v0.19';
+const SK_VERSION = 'v0.20';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const use = (name) => (window.claude && window.claude.use) ? window.claude.use(name).catch(() => null) : Promise.resolve(null);
@@ -2866,7 +2867,7 @@ on('del', 'click', async () => {
    round what Play plays: notes into cur.melody, moves into cur.xy (both in beats from the song's start), and plays them
    back on every later time round. */
 const PAD = { mode: 'play', hold: false, held: null, down: null, pending: null, rec: null, ghost: null, lastB: null, evIdx: { p: -2, s: -2 }, xyVer: 0, evs: null, evKey: '', clrArm: '', infoAt: 0,
-  sel: 'mel', solo: null, lb: {}, fxCur: {}, tails: new Map(), delArm: '', layHtml: '' };
+  sel: 'mel', solo: null, lb: {}, fxCur: {}, trail: [], stroke: 0, raf: 0, tails: new Map(), delArm: '', layHtml: '' };
 /* v0.19 (ROADMAP-pad.md step 6): the pad's effects. Filter + echo is the old Shape; the others are the studio's own
    processors (Slicer, Stutter, Reverse, Lo-fi), pulled word for word into worklets/. bands: X is cut into these steps. */
 const PAD_FX = {
@@ -3072,6 +3073,7 @@ const padHit = (ri, vel) => { const e = snd.engine; if (!e || ri < 0) return; co
 function padTick() {
   padRoll();
   if (!cur || !snd.playing || !snd.loop) { PAD.lastB = null; return; }
+  if (tab === 'pad' && !PAD.raf) padAnim();
   const e = snd.engine, lp = snd.loop, spb = 60 / (e.tempoBpm || 92), b = beatNow(), ahead = b + 0.12 / spb, bb = Math.max(0, b);
   if (PAD.rec && b >= PAD.rec.from + PAD.rec.L) recRoll();
   const a = PAD.lastB == null ? bb : PAD.lastB; PAD.lastB = Math.max(a, ahead);
@@ -3151,10 +3153,60 @@ function padDraw() {
     g.fillStyle = '#bfb2cc'; g.textAlign = 'left'; g.fillText('◂ darker', 10, h - 14); g.textAlign = 'right'; g.fillText('thinner ▸', w - 10, h - 14);
     g.textAlign = 'center'; g.fillText('↑ resonance and echo', w / 2, 16);
   }
+  if (!PAD_CALM.matches) padGlow(g, w, h);
   const dot = (pt, r, fill) => { g.beginPath(); g.arc(pt.x * w, (1 - pt.y) * h, r, 0, Math.PI * 2); if (fill) { g.fillStyle = '#c8d83a'; g.fill(); } else { g.strokeStyle = 'rgba(200,216,58,.7)'; g.lineWidth = 3; g.stroke(); } };
-  if (PAD.ghost && !PAD.down) dot(PAD.ghost, 16, false);
+  if (PAD.ghost && !PAD.down && (PAD_CALM.matches || !snd.playing)) dot(PAD.ghost, 16, false); /* with the glow on, the layers' own dots show it */
   if (PAD.down) dot(PAD.down, 22, true); else if (PAD.held && PAD.held.x != null && (PAD.held.k === 's') === (PAD.mode === 'shape')) dot(PAD.held, 22, true);
 }
+/* ---------- v0.20 glowing trails (ROADMAP-pad.md step 7): a fading trail behind the finger, each recorded layer as a dot
+   in its own colour (moves: where the finger was; notes without moves, i.e. arps and drums: a flash on each note, across
+   the layer's own range), and the loop going round the pad's edge (red while recording). Off under reduced motion. */
+const PAD_CALM = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+const LAY_COL = ['#ff7eb0', '#5fd0ff', '#ffbf47', '#a993ff', '#4fe0a6', '#ff8a5c', '#e98bff', '#8fb6ff'];
+const layCol = (l) => LAY_COL[Math.max(0, cur.pad.layers.indexOf(l)) % LAY_COL.length];
+const TRAIL_MS = 650;
+function padGlow(g, w, h) {
+  const now = performance.now(), T = PAD.trail;
+  while (T.length && now - T[0].at > TRAIL_MS) T.shift();
+  g.save(); g.lineCap = 'round'; g.lineJoin = 'round';
+  /* the loop round the edge: starts top left, goes clockwise */
+  if (snd.playing && snd.engine && g.roundRect) {
+    const L = padL(), f = (((beatNow() % L) + L) % L) / L, r = 18, per = 2 * (w + h) - 8 * r + 2 * Math.PI * r;
+    g.beginPath(); g.roundRect(2, 2, w - 4, h - 4, r - 2); g.setLineDash([per * f, per]); g.lineWidth = 4;
+    g.strokeStyle = PAD.rec ? 'rgba(229,72,77,.9)' : 'rgba(200,216,58,.55)'; g.stroke(); g.setLineDash([]);
+  }
+  /* the layers of what the pad is on: note layers in Play, this effect's layers in Effects */
+  if (snd.playing && snd.engine) {
+    const bb = Math.max(0, beatNow());
+    cur.pad.layers.forEach((l) => {
+      if (PAD.mode === 'play' ? l.k !== 'p' : l.k !== 's' || fxOf(l) !== cur.pad.fx) return; if (!heard(l.id)) return;
+      const c = layCol(l), pos = bb % l.L; let x, y, a = 1, r = 11;
+      if (l.moves.length) { const m = moveAt(l.moves, pos); if (!m || m.up) return; x = m.x; y = m.y; }
+      else if (l.notes.length) {
+        let n = null, age = 9; l.notes.forEach((q) => { const d = pos >= q.t ? pos - q.t : pos + l.L - q.t; if (d < age) { age = d; n = q; } }); if (!n || age > 0.5) return;
+        let lo = 1e3, hi = -1e3; l.notes.forEach((q) => { lo = Math.min(lo, q.n); hi = Math.max(hi, q.n); });
+        x = hi > lo ? 0.06 + 0.88 * (n.n - lo) / (hi - lo) : 0.5; y = 0.2 + 0.6 * n.v; a = 1 - age / 0.5; r = 9 + 10 * (1 - a);
+      } else return;
+      g.globalAlpha = a; g.shadowColor = c; g.shadowBlur = 16; g.fillStyle = c; g.beginPath(); g.arc(x * w, (1 - y) * h, r, 0, Math.PI * 2); g.fill();
+    });
+    g.globalAlpha = 1; g.shadowBlur = 0;
+  }
+  /* the finger's trail */
+  for (let i = 1; i < T.length; i++) {
+    const k = 1 - (now - T[i].at) / TRAIL_MS; if (k <= 0 || T[i].s !== T[i - 1].s) continue; /* a new touch starts a new trail */
+    g.strokeStyle = 'rgba(200,216,58,' + (0.55 * k).toFixed(3) + ')'; g.lineWidth = 4 + 18 * k; g.shadowColor = '#c8d83a'; g.shadowBlur = 12 * k;
+    g.beginPath(); g.moveTo(T[i - 1].x * w, (1 - T[i - 1].y) * h); g.lineTo(T[i].x * w, (1 - T[i].y) * h); g.stroke();
+  }
+  g.restore();
+}
+/* redraw every frame while something moves: the song playing, a trail fading, a finger down */
+const padAnim = () => {
+  if (PAD.raf || PAD_CALM.matches || tab !== 'pad' || !cur) return;
+  PAD.raf = requestAnimationFrame(function fr() {
+    PAD.raf = 0; if (tab !== 'pad' || !cur) return; padDraw();
+    if (snd.playing || PAD.trail.length || PAD.down) PAD.raf = requestAnimationFrame(fr);
+  });
+};
 function drawProg() {
   const id = cur.pad.prog, f = padFam(id) || 'lead';
   $('prog').hidden = PAD.mode !== 'play'; $('fxpick').hidden = PAD.mode === 'play';
@@ -3209,7 +3261,7 @@ function drawLayers() {
   if (PAD.sel !== 'mel' && !layOf(PAD.sel)) PAD.sel = 'mel';
   if (PAD.solo && PAD.solo !== 'mel' && !layOf(PAD.solo)) PAD.solo = null;
   const chip = (id, label, off) => '<button type="button" class="chip lay' + (off ? ' off' : '') + (PAD.solo === id ? ' solo' : '') + '" data-id="' + id + '" aria-pressed="' + (PAD.sel === id) + '">' + label + '</button>';
-  const html = chip('mel', 'Melody', !cur.play.mel) + cur.pad.layers.map((l, i) => chip(l.id, '<i>' + (i + 1) + '</i>' + esc(layName(l)), l.mute)).join('');
+  const html = chip('mel', 'Melody', !cur.play.mel) + cur.pad.layers.map((l, i) => chip(l.id, '<i style="--c:' + LAY_COL[i % LAY_COL.length] + '">' + (i + 1) + '</i>' + esc(layName(l)), l.mute)).join('');
   if (html !== PAD.layHtml) { PAD.layHtml = html; $('layers').innerHTML = html; }
   const l = layOf(PAD.sel), muted = l ? l.mute : !cur.play.mel;
   $('l-mute').textContent = muted ? 'Unmute' : 'Mute'; $('l-mute').setAttribute('aria-pressed', muted);
@@ -3236,7 +3288,7 @@ function drawPadInfo() {
 }
 const padPos = (e) => { const r = $('pad').getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height)) }; };
 const padApply = (pt) => {
-  const d = PAD.down; d.x = pt.x; d.y = pt.y;
+  const d = PAD.down; d.x = pt.x; d.y = pt.y; if (!PAD_CALM.matches) { PAD.trail.push({ x: pt.x, y: pt.y, at: performance.now(), s: PAD.stroke }); if (PAD.trail.length > 90) PAD.trail.shift(); padAnim(); }
   if (d.k === 'p' && PAD_DRUMS[cur.pad.prog]) {
     /* drums: a new sound or band starts again: the bottom band hits once, the others roll */
     const rows = PAD_DRUMS[cur.pad.prog].rows, ri = drumRi(rows[Math.min(rows.length - 1, Math.floor(pt.x * rows.length))]), band = Math.min(PAD_ROLLS.length - 1, Math.floor(pt.y * PAD_ROLLS.length));
@@ -3269,7 +3321,7 @@ on('pad', 'pointerdown', async (e) => {
   if (PAD.pending !== id) return; PAD.pending = null;
   if (!snd.playing) sndTones();
   const k = PAD.mode === 'play' ? 'p' : 's', h = PAD.held && PAD.held.k === k ? PAD.held : null; if (PAD.held && !h) padRelease();
-  PAD.held = null; /* a new touch takes over a held note: it glides or retriggers from it, as a slide would */
+  PAD.stroke++; PAD.held = null; /* a new touch takes over a held note: it glides or retriggers from it, as a slide would */
   PAD.down = { id, k, m: h ? h.m : null, ch: h ? h.ch : null, ci: h ? h.ci : null, ri: h ? h.ri : null, band: h ? h.band : null, roll: h ? h.roll : null, dr: h ? h.dr : false, fx: k === 's' ? cur.pad.fx : null, x: pt.x, y: pt.y }; if ((k === 's') === (PAD.mode === 'shape')) PAD.ghost = null;
   padApply(pt);
 });
