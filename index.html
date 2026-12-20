@@ -167,6 +167,16 @@ button:disabled{opacity:.4;cursor:default}
 .chip.lay.off{opacity:.45;text-decoration:line-through}
 .chip.lay.solo{box-shadow:0 0 0 3px var(--pear)}
 .lbar{gap:8px}
+/* v0.16 arp settings */
+.as-open{width:100%;margin:0 0 10px}
+.arpset{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 14px;margin:0 0 12px}
+.arpset label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;color:var(--soft)}
+.arpset label:first-child{grid-column:1 / -1}
+.arpset select{width:100%;color:var(--ink);font-weight:500;font-size:15px}
+.as-row{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;color:var(--soft)}
+.as-row .seg{display:flex;gap:6px}
+.as-row{min-width:0}
+.as-row .seg button{flex:1;min-width:0;min-height:40px;padding:0 4px}
 
 </style>
 </head>
@@ -177,7 +187,7 @@ button:disabled{opacity:.4;cursor:default}
 <section id="v-list">
   <header class="band">
     <div class="wrap">
-      <p class="kicker">Peartree Sketch Pad · v0.15</p>
+      <p class="kicker">Peartree Sketch Pad · v0.16</p>
       <h1>Your sketches</h1>
       <p class="lede">Catch a song idea: chords, a beat and a sound. Save it as a file for the studio when it's ready.</p>
       <button id="new" type="button" class="big">+ New sketch</button>
@@ -304,6 +314,16 @@ button:disabled{opacity:.4;cursor:default}
           <button id="pp-prev" type="button" aria-label="Previous sound">◂</button>
           <b id="pp-name"></b>
           <button id="pp-next" type="button" aria-label="Next sound">▸</button>
+        </div>
+        <button id="as-open" type="button" class="tog as-open" aria-pressed="false" hidden>Arp settings</button>
+        <div id="arpset" class="arpset" hidden>
+          <label>Sound<select id="as-tone"></select></label>
+          <label>Pattern<select id="as-rhy"></select></label>
+          <label>Order<select id="as-mode"></select></label>
+          <div class="as-row"><span>Octaves</span><div id="as-oct" class="seg" role="group" aria-label="Octaves">
+            <button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button></div></div>
+          <div class="as-row"><span>Pitch</span><div id="as-shift" class="seg" role="group" aria-label="Pitch">
+            <button type="button" data-v="-1">Low</button><button type="button" data-v="0">Mid</button><button type="button" data-v="1">High</button></div></div>
         </div>
       </div>
       <div id="pad" class="pad" role="application" aria-label="XY pad"><canvas id="padc"></canvas></div>
@@ -2324,7 +2344,7 @@ Object.assign(MasterAudioEngine.prototype, {
 
 /* app.js: the sketch pad's screens. Sound comes from the studio's own synth and drums (studio.js) on host.js's engine. */
 (() => { /* its own scope: the studio code uses some of the same names */
-const SK_VERSION = 'v0.15';
+const SK_VERSION = 'v0.16';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const use = (name) => (window.claude && window.claude.use) ? window.claude.use(name).catch(() => null) : Promise.resolve(null);
@@ -2347,15 +2367,23 @@ const PAD_ARPS = {
   arp_clav: { name: 'Clav Gallop', tone: 'keys_clav', mode: 'diverge', octaves: 1, gate: 0.6, rhythm: 'Gallop' },
   arp_acid: { name: 'Acid Arp', tone: 'bass_acid', mode: 'updown', octaves: 1, gate: 0.5, low: true, rhythm: 'Synthwave drive' } };
 PAD_PROGS.arp = Object.keys(PAD_ARPS);
-const PAD_ARP_RATES = [[1, '1/4'], [0.5, '1/8'], [0.25, '1/16'], [0.125, '1/32']];
+/* v0.16: every speed the studio's arp has (dotted and triplets too), slow at the bottom of the pad to fast at the top */
+const PAD_ARP_RATES = GS_ARP_RATES;
+const PAD_ARP_MODES = GS_ARP_MODES.filter((m) => m[0] !== 'order');
 const padFam = (id) => PAD_PROGS.bass.includes(id) ? 'bass' : PAD_PROGS.lead.includes(id) ? 'lead' : PAD_ARPS[id] ? 'arp' : '';
-const progTone = (id) => PAD_ARPS[id] ? PAD_ARPS[id].tone : id;
-const progName = (id) => PAD_ARPS[id] ? PAD_ARPS[id].name : skTone(id).name;
-const progLow = (id) => padFam(id) === 'bass' || !!(PAD_ARPS[id] && PAD_ARPS[id].low);
+/* v0.16: the arp's settings are the sketch's own (cur.pad.arp: tone, rhythm, mode, octaves, shift, gate); an arp program is a
+   starting point that fills them in. Arp settings on the Pad tab change them. */
+const ARP_KEYS = ['tone', 'rhythm', 'mode', 'octaves', 'shift', 'gate'];
+const arpPreset = (id) => { const A = PAD_ARPS[id] || PAD_ARPS.arp_pluck; return { tone: A.tone, rhythm: A.rhythm || 'Straight', mode: A.mode, octaves: A.octaves, shift: A.low ? -1 : 0, gate: A.gate }; };
+const arpSame = (id) => { const P = arpPreset(id), a = cur.pad.arp; return ARP_KEYS.every((k) => P[k] === a[k]); };
+const progTone = (id) => PAD_ARPS[id] ? cur.pad.arp.tone : id;
+const progName = (id) => PAD_ARPS[id] ? (arpSame(id) ? PAD_ARPS[id].name : skTone(cur.pad.arp.tone).name + ' arp') : skTone(id).name;
+/* how far the pad's notes sit from the middle, in octaves */
+const progShift = (id) => padFam(id) === 'bass' ? -1 : PAD_ARPS[id] ? cur.pad.arp.shift : 0;
 /* the arpeggiator's settings for an arp program, in the studio's own shape */
-const progArp = (id) => { const A = PAD_ARPS[id]; if (!A) return { on: false }; const rh = A.rhythm && GS_ARP_RHYTHMS.find((r) => r[0] === A.rhythm);
-  return gsArpClean({ on: true, rate: 0.25, mode: A.mode, octaves: A.octaves, octDir: 'up', scale: 'off', gate: A.gate, retrig: 'chord',
-    rhythm: rh ? { on: true, len: 16, name: rh[0], steps: gsArpRhythmFrom(rh[1]) } : { on: false } }); };
+const progArp = (id) => { if (!PAD_ARPS[id]) return { on: false }; const a = cur.pad.arp, rh = GS_ARP_RHYTHMS.find((r) => r[0] === a.rhythm);
+  return gsArpClean({ on: true, rate: PAD.arpRate || 0.25, mode: a.mode, octaves: a.octaves, octDir: 'up', scale: 'off', gate: a.gate, retrig: 'chord',
+    rhythm: rh && rh[0] !== 'Straight' ? { on: true, len: 16, name: rh[0], steps: gsArpRhythmFrom(rh[1]) } : { on: false } }); };
 const SK_KITS = [{ src: 'pd', id: 'TR-808', name: 'TR-808' }, { src: 'pd', id: 'LM-2', name: 'LM-2' }];
 const SK_SCALES = [['major', 'Major'], ['minor', 'Minor']];
 const SK_LENS = [1, 2, 4, 0.5];
@@ -2382,7 +2410,7 @@ const skNew = () => ({
   tones: { chords: { id: 'basic_warm_pad', levelDb: -8 }, melody: { id: 'lead_saw', levelDb: -8 } },
   melody: [], drums: { kit: { src: 'pd', id: 'TR-808' }, on: true, genre: 'Hip-hop', groove: null, from: 0, len: 2, levelDb: 0 }, xy: [],
   play: { chords: true, notes: true, mel: true }, /* v0.12: what Play plays (the drums' own on/off is drums.on); v0.14 mel: the melody's own mute */
-  pad: { bars: 4, prog: 'lead_saw', layers: [] } /* v0.14 layer loops, see the pad section */
+  pad: { bars: 4, prog: 'lead_saw', arp: { tone: 'lib_synth_pluck', rhythm: 'Straight', mode: 'up', octaves: 2, shift: 0, gate: 0.6 }, layers: [] } /* v0.14 layer loops, see the pad section; v0.16 arp settings */
 });
 const num = (x, lo, hi, d) => (typeof x === 'number' && Number.isFinite(x)) ? Math.min(hi, Math.max(lo, x)) : d;
 /* Everything loaded (from storage or a file) goes through here: unknown or broken fields fall back to the defaults. */
@@ -2422,7 +2450,10 @@ const padClean = (raw, melId) => {
         .map((n) => ({ t: n.t, d: num(n.d, 0.01, L, 0.25), n: Math.round(num(n.n, 12, 120, 60)), v: num(n.v, 0, 1, 0.8) })).sort((a, b) => a.t - b.t) : [],
       moves: Array.isArray(l.moves) ? l.moves.filter((m) => m && inL(m.t)).slice(0, 5000).map((m) => m.up ? { t: m.t, up: 1 } : { t: m.t, x: num(m.x, 0, 1, 0.5), y: num(m.y, 0, 1, 0.5) }).sort((a, b) => a.t - b.t) : [] };
   });
-  return { bars: [1, 2, 4, 8].includes(p.bars) ? p.bars : 4, prog: isProg(p.prog) ? p.prog : isProg(melId) ? melId : 'lead_saw', layers };
+  const prog = isProg(p.prog) ? p.prog : isProg(melId) ? melId : 'lead_saw', A = p.arp && typeof p.arp === 'object' ? p.arp : null, P = arpPreset(PAD_ARPS[prog] ? prog : 'arp_pluck');
+  const arp = A ? { tone: skTone(A.tone, P.tone).id, rhythm: GS_ARP_RHYTHMS.some((r) => r[0] === A.rhythm) ? A.rhythm : 'Straight', mode: PAD_ARP_MODES.some((m) => m[0] === A.mode) ? A.mode : 'up',
+    octaves: Math.round(num(A.octaves, 1, 4, 1)), shift: Math.round(num(A.shift, -1, 1, 0)), gate: num(A.gate, 0.05, 1.5, 0.8) } : P;
+  return { bars: [1, 2, 4, 8].includes(p.bars) ? p.bars : 4, prog, arp, layers };
 };
 const layId = () => 'l' + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
 /* The file the studio imports (format gs-sketch v1, see ROADMAP.md) */
@@ -2500,7 +2531,7 @@ const sndTones = () => {
   const a = skTone(s.tones.chords.id), b = skTone(s.tones.melody.id);
   snd.chords.setTone(a, gsToneDefaultCut(a), gsToneDefaultRes(a)); snd.chords.setLevelDb(s.tones.chords.levelDb);
   snd.melody.setTone(b, gsToneDefaultCut(b), gsToneDefaultRes(b)); snd.melody.setLevelDb(s.tones.melody.levelDb);
-  const c = skTone(progTone(s.pad.prog)); snd.live.setTone(c, gsToneDefaultCut(c), gsToneDefaultRes(c)); snd.live.setLevelDb(s.tones.melody.levelDb); snd.live.setArp(progArp(s.pad.prog)); PAD.arpRate = null;
+  const c = skTone(progTone(s.pad.prog)); snd.live.setTone(c, gsToneDefaultCut(c), gsToneDefaultRes(c)); snd.live.setLevelDb(s.tones.melody.levelDb); snd.live.setArp(progArp(s.pad.prog));
   snd.lay.forEach((sy) => sy.setLevelDb(s.tones.melody.levelDb));
   sndMix();
 };
@@ -2801,7 +2832,7 @@ const melRestore = () => synRestore(snd.melody, cur.tones.melody.id);
 const liveBright = (y) => synBright(snd.live, progTone(cur.pad.prog), y);
 const liveRestore = () => synRestore(snd.live, progTone(cur.pad.prog));
 /* the pad's notes: two octaves of the key and the top root, from the same note as the play-along strip; basses an octave lower */
-const padCols = (prog) => { const sc = GS_ARP_SCALES[cur.key.scale], base = 60 + cur.key.root - (cur.key.root > 5 ? 12 : 0) - (progLow(prog || cur.pad.prog) ? 12 : 0), out = [];
+const padCols = (prog) => { const sc = GS_ARP_SCALES[cur.key.scale], base = 60 + cur.key.root - (cur.key.root > 5 ? 12 : 0) + 12 * progShift(prog || cur.pad.prog), out = [];
   for (let o = 0; o < 2; o++) sc.forEach((iv) => out.push(base + o * 12 + iv)); out.push(base + 24); return out; };
 
 /* what Play plays, in beats: its length, and where it starts in the song (part mode: after the parts before it) */
@@ -2940,8 +2971,8 @@ function padDraw() {
   g.font = '600 12px Archivo, system-ui, sans-serif'; g.textBaseline = 'middle';
   if (PAD.mode === 'play') {
     const cols = padCols(), cw = w / cols.length, dn = PAD.down && PAD.down.k === 'p' ? PAD.down : PAD.held && PAD.held.k === 'p' ? PAD.held : null, on = dn ? dn.m : null, arp = !!PAD_ARPS[cur.pad.prog];
-    if (arp) PAD_ARP_RATES.forEach((r, i) => { const y0 = h - (i + 1) * h / 4; if (i < 3) { g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(0, Math.round(y0), w, 1); }
-      g.fillStyle = '#bfb2cc'; g.textAlign = 'right'; g.fillText(r[1], w - 8, y0 + 14); });
+    const nb = PAD_ARP_RATES.length; if (arp) PAD_ARP_RATES.forEach((r, i) => { const y0 = h - (i + 1) * h / nb; if (i < nb - 1) { g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(0, Math.round(y0), w, 1); }
+      g.fillStyle = r[0] === PAD.arpRate && dn ? '#c8d83a' : '#bfb2cc'; g.textAlign = 'right'; g.fillText(r[1], w - 8, y0 + 14); });
     cols.forEach((m, i) => {
       if (arp && dn && dn.ch && dn.ch.includes(m) && m !== on) { g.fillStyle = 'rgba(200,216,58,.18)'; g.fillRect(i * cw, 0, cw, h); }
       else if (m === on) { g.fillStyle = 'rgba(200,216,58,.35)'; g.fillRect(i * cw, 0, cw, h); }
@@ -2963,10 +2994,11 @@ function drawProg() {
   const id = cur.pad.prog, f = padFam(id) || 'lead';
   $('prog').hidden = PAD.mode !== 'play';
   ['lead', 'bass', 'arp'].forEach((x) => $('pf-' + x).setAttribute('aria-pressed', padFam(id) === x));
-  const list = PAD_PROGS[f], i = list.indexOf(id); $('pp-name').textContent = progName(id) + (i >= 0 ? ' · ' + (i + 1) + ' of ' + list.length : '');
+  const list = PAD_PROGS[f], i = list.indexOf(id); $('pp-name').textContent = progName(id) + (i >= 0 && (f !== 'arp' || arpSame(id)) ? ' · ' + (i + 1) + ' of ' + list.length : '');
+  drawArpSet();
 }
 /* v0.14: the pad's sound is its own (cur.pad.prog), no longer the melody's; layers keep the sound they were recorded on */
-const padProg = (id) => { padRelease(); cur.pad.prog = padFam(id) ? id : 'lead_saw'; changed({ quiet: true }); sndTones(); recSplit(); drawPadInfo(); padDraw();
+const padProg = (id) => { padRelease(); cur.pad.prog = padFam(id) ? id : 'lead_saw'; if (PAD_ARPS[id]) cur.pad.arp = arpPreset(id); changed({ quiet: true }); sndTones(); recSplit(); drawPadInfo(); padDraw();
   if (snd.engine) { const c = padCols(), m = c[Math.floor(c.length / 2)]; (PAD_ARPS[id] ? padTriad(m) : [m]).forEach((n) => snd.live._voice(n, 0.7, snd.engine.ctx.currentTime + 0.01, 0.35, true)); } };
 /* the chord of the key on a note: it, the note of the key two up and four up */
 const padTriad = (m) => { const sc = GS_ARP_SCALES[cur.key.scale], keyNotes = []; for (let x = m - 1; keyNotes.length < 5 && x < m + 24; x++) if (x === m || (x > m && sc.includes((((x - cur.key.root) % 12) + 12) % 12))) keyNotes.push(x); return [keyNotes[0], keyNotes[2], keyNotes[4]]; };
@@ -2975,6 +3007,30 @@ on('pf-lead', 'click', () => { if (padFam(cur.pad.prog) !== 'lead') padProg(PAD_
 on('pf-bass', 'click', () => { if (padFam(cur.pad.prog) !== 'bass') padProg(PAD_PROGS.bass[0]); });
 on('pf-arp', 'click', () => { if (padFam(cur.pad.prog) !== 'arp') padProg(PAD_PROGS.arp[0]); });
 on('pp-prev', 'click', () => progStep(-1)); on('pp-next', 'click', () => progStep(1));
+/* v0.16 Arp settings: sound, pattern (the studio's rhythms), order, octaves, pitch; shown under the program in Arp */
+const arpSetInit = () => {
+  $('as-tone').innerHTML = SK_TONE_GROUPS.map((gr) => '<optgroup label="' + esc(gr.fam + ' · ' + gr.label) + '">' + gr.items.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.name) + '</option>').join('') + '</optgroup>').join('');
+  $('as-rhy').innerHTML = GS_ARP_RHYTHMS.map((r) => '<option value="' + esc(r[0]) + '">' + esc(r[0]) + '</option>').join('');
+  $('as-mode').innerHTML = PAD_ARP_MODES.map((m) => '<option value="' + m[0] + '">' + esc(m[1]) + '</option>').join('');
+};
+arpSetInit();
+function drawArpSet() {
+  const on = padFam(cur.pad.prog) === 'arp' && PAD.mode === 'play', a = cur.pad.arp;
+  $('as-open').hidden = !on; $('as-open').setAttribute('aria-pressed', !!PAD.asOpen); $('arpset').hidden = !on || !PAD.asOpen;
+  if (!on) return; $('as-tone').value = a.tone; $('as-rhy').value = a.rhythm; $('as-mode').value = a.mode;
+  $('as-oct').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.v) === a.octaves));
+  $('as-shift').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.v) === a.shift));
+}
+const arpSet = (k, v) => { if (cur.pad.arp[k] === v) return; const held = PAD.held && PAD.held.ch;
+  if (k === 'tone' || k === 'shift') padRelease(); /* a new sound or range: let go of what Hold kept (its notes would be in the old range) */
+  cur.pad.arp[k] = v; changed({ quiet: true }); sndTones(); if (k === 'tone') recSplit(); drawPadInfo(); padDraw();
+  if (snd.engine && (k === 'tone' || k === 'shift') && !held) { const c = padCols(), m = c[Math.floor(c.length / 2)]; padTriad(m).forEach((n) => snd.live._voice(n, 0.7, snd.engine.ctx.currentTime + 0.01, 0.35, true)); } };
+on('as-open', 'click', () => { PAD.asOpen = !PAD.asOpen; drawArpSet(); });
+on('as-tone', 'change', (e) => arpSet('tone', skTone(e.target.value).id));
+on('as-rhy', 'change', (e) => arpSet('rhythm', e.target.value));
+on('as-mode', 'change', (e) => arpSet('mode', e.target.value));
+on('as-oct', 'click', (e) => { const b = e.target.closest('button[data-v]'); if (b) arpSet('octaves', Number(b.dataset.v)); });
+on('as-shift', 'click', (e) => { const b = e.target.closest('button[data-v]'); if (b) arpSet('shift', Number(b.dataset.v)); });
 function drawRec() { const r = !!PAD.rec; $('rec').textContent = r ? '■ Stop rec' : '● Rec'; $('rec').setAttribute('aria-pressed', r ? 'true' : 'false'); }
 /* the layer chips (Melody first), the selected one's Mute / Solo / Delete, and the strip's title */
 function drawLayers() {
@@ -3010,7 +3066,7 @@ const padApply = (pt) => {
   const d = PAD.down; d.x = pt.x; d.y = pt.y;
   if (d.k === 'p' && PAD_ARPS[cur.pad.prog]) {
     /* arp: the chord of the key on the note under the finger (new notes in before the old ones go), the speed from the height */
-    const cols = padCols(), m = cols[Math.min(cols.length - 1, Math.floor(pt.x * cols.length))], rate = PAD_ARP_RATES[Math.min(3, Math.floor(pt.y * 4))][0];
+    const cols = padCols(), m = cols[Math.min(cols.length - 1, Math.floor(pt.x * cols.length))], rate = PAD_ARP_RATES[Math.min(PAD_ARP_RATES.length - 1, Math.floor(pt.y * PAD_ARP_RATES.length))][0];
     if (rate !== PAD.arpRate) { PAD.arpRate = rate; snd.live.setArp({ rate }); if (PAD.rec) PAD.rec.fresh++; }
     if (m !== d.m) { const ch = padTriad(m), old = d.ch || []; ch.forEach((n) => { if (!old.includes(n)) snd.live.noteOn(n, 0.8); }); old.forEach((n) => { if (!ch.includes(n)) snd.live.noteOff(n); }); d.m = m; d.ch = ch; if (PAD.rec) PAD.rec.fresh++; }
   } else if (d.k === 'p') {
