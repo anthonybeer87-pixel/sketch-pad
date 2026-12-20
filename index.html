@@ -180,6 +180,12 @@ button:disabled{opacity:.4;cursor:default}
 .as-row .seg button{flex:1;min-width:0;min-height:40px;padding:0 4px}
 /* v0.18: five sound families on one row */
 .prog .seg button{min-width:0;padding:0 2px;font-size:15px}
+/* v0.22 scrub bar (where Play starts) and Hear alone */
+.scrub{position:relative;height:40px;margin:0 0 10px;border-radius:10px;background:var(--band2);touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
+.scrub canvas{display:block;width:100%;height:100%}
+.strip-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.strip-head h2{margin-right:auto}
+.strip-head .tog{min-height:40px;padding:0 12px;font-size:15px;white-space:nowrap}
 
 </style>
 </head>
@@ -190,7 +196,7 @@ button:disabled{opacity:.4;cursor:default}
 <section id="v-list">
   <header class="band">
     <div class="wrap">
-      <p class="kicker">Peartree Sketch Pad · v0.21</p>
+      <p class="kicker">Peartree Sketch Pad · v0.22</p>
       <h1>Your sketches</h1>
       <p class="lede">Catch a song idea: chords, a beat and a sound. Save it as a file for the studio when it's ready.</p>
       <button id="new" type="button" class="big">+ New sketch</button>
@@ -231,6 +237,7 @@ button:disabled{opacity:.4;cursor:default}
         <button id="on-drums" type="button" aria-pressed="true">Drums</button>
         <button id="on-notes" type="button" aria-pressed="true">Notes</button>
       </div>
+      <div id="scrub" class="scrub" role="slider" aria-label="Where Play starts: drag to a chord"><canvas id="scrubc"></canvas></div>
       <div class="partline">
         <input id="partname" class="partname" type="text" maxlength="24" aria-label="Part name" autocomplete="off">
         <span id="saved" class="saved"></span>
@@ -364,7 +371,7 @@ button:disabled{opacity:.4;cursor:default}
         <button id="l-solo" type="button" class="tog" aria-pressed="false">Solo</button>
         <button id="l-del" type="button" class="danger" hidden>Delete layer</button>
       </div>
-      <h2 id="strip-title">Melody</h2>
+      <div class="strip-head"><h2 id="strip-title">Melody</h2><button id="hear" type="button" class="tog" aria-pressed="false">▶ Hear alone</button></div>
       <p id="strip-hint" class="hint"></p>
       <div id="strip" class="strip"><canvas id="stripc"></canvas></div>
       <div id="nbar" class="nbar" hidden>
@@ -474,7 +481,9 @@ class MasterAudioEngine {
   async start() {
     if (this.ctx) { try { await this.ctx.resume(); } catch (e) { /* reported by the caller from ctx.state */ } return this.report; }
     const AC = window.AudioContext || window.webkitAudioContext;
-    const c = this.ctx = new AC({ latencyHint: 'interactive' });
+    /* v0.22: the studio's "Safe" buffer (about 45 ms, GS_BUFFERS.safe): a phone playing several synths, each note with its own
+       filter processor, crackled on the smallest buffer */
+    const c = this.ctx = new AC({ latencyHint: 0.045 });
     try { await c.resume(); } catch (e) { /* the caller checks ctx.state */ }
     /* master: masterVolume -> soft ceiling (the studio's own curve) -> limiter -> speakers */
     this.masterVolume = c.createGain(); this.masterVolume.channelCount = 2; this.masterVolume.channelCountMode = 'explicit';
@@ -2382,7 +2391,7 @@ Object.assign(MasterAudioEngine.prototype, {
 
 /* app.js: the sketch pad's screens. Sound comes from the studio's own synth and drums (studio.js) on host.js's engine. */
 (() => { /* its own scope: the studio code uses some of the same names */
-const SK_VERSION = 'v0.21';
+const SK_VERSION = 'v0.22';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const use = (name) => (window.claude && window.claude.use) ? window.claude.use(name).catch(() => null) : Promise.resolve(null);
@@ -2573,7 +2582,18 @@ const store = {
 
 /* ---------- sound ---------- */
 const snd = { engine: null, chords: null, melody: null, kitKey: '', starting: null, playing: false, map: [] };
-const sndRoute = (sy) => { sy.setRoute('direct'); [sy.toDirect, sy.pR.direct].forEach((g) => { g.disconnect(); g.connect(snd.shape.inp); }); return sy; };
+/* each synth's sound goes to the pad's Shape stage. v0.22: and the parts of the studio's synth channel the sketch pad never
+   uses are cut loose, so the phone doesn't work them out for nothing: its level meters, its pedal send, and (on every synth
+   but the chords') the chord progression's own path with its chorus and ceiling. Nothing that is heard changes. */
+const sndRoute = (sy, prog) => { sy.setRoute('direct');
+  const off = (a, b) => { try { if (b) a.disconnect(b); else a.disconnect(); } catch (e) { /* wasn't connected */ } };
+  off(sy.toFx); off(sy.pan, sy.meter); off(sy.pPan, sy.meter); Object.values(sy.pR).forEach((g) => off(g));
+  sy.toDirect.disconnect(); sy.toDirect.connect(snd.shape.inp); if (prog) sy.pR.direct.connect(snd.shape.inp); sy.skOn = true; return sy; };
+/* v0.22: a layer's synth that isn't heard is unplugged 4 s after (its last notes ring out first), plugged in again when heard */
+const layIdle = () => { const now = performance.now();
+  snd.lay.forEach((sy, k) => { const l = layOf(k.split('|')[0]), want = !!(snd.playing && l && heard(l.id));
+    if (want) { sy.skOffAt = 0; if (!sy.skOn) { sy.toDirect.connect(snd.shape.inp); sy.skOn = true; } }
+    else if (sy.skOn) { if (!sy.skOffAt) sy.skOffAt = now + 4000; else if (now > sy.skOffAt) { sy.toDirect.disconnect(); sy.skOn = false; sy.skOffAt = 0; } } }); };
 const sndStart = () => snd.starting || (snd.starting = (async () => {
   const e = snd.engine = new MasterAudioEngine();
   const rep = await e.start();
@@ -2583,7 +2603,7 @@ const sndStart = () => snd.starting || (snd.starting = (async () => {
   snd.glitch = glitchMake(e); snd.shape = shapeMake(e, snd.glitch.inp);
   /* v0.19: the drums go through the glitch effects too (not through Filter + echo) */
   try { e.dPan.disconnect(e.masterVolume); e.dPan.connect(snd.glitch.inp); } catch (err) { /* they stay straight to the master */ }
-  snd.chords = sndRoute(new GSSynth(e)); snd.melody = sndRoute(new GSSynth(e)); snd.live = sndRoute(new GSSynth(e)); snd.lay = new Map();
+  snd.chords = sndRoute(new GSSynth(e), true); snd.melody = sndRoute(new GSSynth(e)); snd.live = sndRoute(new GSSynth(e)); snd.lay = new Map();
   /* v0.15: what the live synth's arpeggiator plays goes into the take being recorded; notes it takes back (the chord or
      the speed changed before they started) come out again */
   const vo = snd.live._voice.bind(snd.live), tb = snd.live._arpTakeBack.bind(snd.live);
@@ -2606,7 +2626,7 @@ const sndTones = () => {
 };
 /* v0.12: Chords off silences the chord progression's own path; the player keeps running, so it stays in step and the
    tiles still light. (Turning the progression off and on would start it again from its first chord.) */
-const sndMix = () => { if (!snd.chords || !snd.chords.pLvl) return; snd.chords.pLvl.gain.setTargetAtTime(cur.play.chords ? 1 : 0, snd.engine.ctx.currentTime, 0.02); };
+const sndMix = () => { if (!snd.chords || !snd.chords.pLvl) return; snd.chords.pLvl.gain.setTargetAtTime(cur.play.chords && !PAD.listen ? 1 : 0, snd.engine.ctx.currentTime, 0.02); };
 const sndKit = async () => {
   const k = cur.drums.kit, key = k.src + '|' + k.id; snd.engine.setDrumsLevelDb(cur.drums.levelDb);
   gsDrums.set({ ...gsDrums.v, kit: { src: k.src, id: k.id }, rows: {}, levelDb: cur.drums.levelDb });
@@ -2623,22 +2643,35 @@ const sndSeq = () => {
   let prev = null; const chords = seq.map((q) => (prev = gsChordNotes(q.x.chord, c.voicing, c.octave, prev)));
   return { seq, chords };
 };
-const sndProg = (on) => { if (!snd.chords) return; const { seq, chords } = sndSeq(); snd.map = seq; snd.loop = loopInfo();
-  snd.chords.setProgression({ on: on && chords.length > 0, chords, bars: 1, lens: seq.map((q) => q.x.len), strum: null, mode: cur.chords.mode, once: false }); };
+const sndProg = (on, startAt) => { if (!snd.chords) return; const { seq, chords } = sndSeq(); snd.map = seq; snd.loop = loopInfo();
+  snd.chords.setProgression({ on: on && chords.length > 0, chords, bars: 1, lens: seq.map((q) => q.x.len), strum: null, mode: cur.chords.mode, once: false, startAt }); };
+/* ---------- v0.22 scrub bar: where Play starts. SC.from = a beat of what Play plays (the part, or the whole song), always
+   the start of a chord that starts on a bar line (the studio's chord player starts on bar lines). ---------- */
+const SC = { from: 0, drag: false, at: 0, key: '' }; /* key: the sketch, mode and part the point belongs to */
+/* the chords of what Play plays: [{ b (start beat), len (beats), name, k (index), bar (starts on a bar line) }] */
+const scChords = () => { const { seq } = sndSeq(); let b = 0; return seq.map((q, k) => { const len = (q.x.len || 1) * 4, o = { b, len, name: gsChordShort(q.x.chord), k, bar: Math.abs(b / 4 - Math.round(b / 4)) < 1e-6 }; b += len; return o; }); };
+/* the chord under beat B, or the last one before it that starts on a bar line */
+const scSnap = (B) => { const cs = scChords(); let i = cs.findIndex((c) => B >= c.b && B < c.b + c.len); if (i < 0) i = B <= 0 ? 0 : cs.length - 1; while (i > 0 && !cs[i].bar) i--; return cs[i] || { b: 0, k: 0 }; };
+
 const sndGroove = () => {
   const it = skGrooves.find((g) => g.id === cur.drums.groove);
-  gsGroove.set({ live: it && cur.drums.on ? gsGrooveWindow(it, Math.min(cur.drums.from, Math.max(0, it.bars - 1)), Math.min(cur.drums.len, it.bars)) : null });
+  gsGroove.set({ live: it && cur.drums.on && !PAD.listen ? gsGrooveWindow(it, Math.min(cur.drums.from, Math.max(0, it.bars - 1)), Math.min(cur.drums.len, it.bars)) : null });
 };
 const play = async () => {
   let e; try { e = await sndStart(); } catch (err) { say(err.message || 'Sound couldn\'t start.'); return; }
   sndTones();
   try { await sndKit(); } catch (err) { say('The drum kit didn\'t load (' + (err.message || err) + ').'); }
-  e.setTempo(cur.tempo, 4); e.barLineIn(0.15);
-  sndGroove(); sndProg(true);
-  if (gsGroove.v.live) e.drumsStart();
-  snd.playing = true; drawTransport();
+  e.setTempo(cur.tempo, 4); const c = scSnap(SC.from); SC.from = c.b; scGo(c);
+  snd.playing = true; drawTransport(); drawScrub();
 };
-const stop = () => { padRelease(); if (PAD.rec) recEnd(); if (snd.chords) { sndProg(false); [snd.melody, snd.live, ...snd.lay.values()].forEach((sy) => sy.panic()); fxRest(); } PAD.lastB = null; PAD.ghost = null; PAD.fxCur = {}; PAD.lb = {}; PAD.tails = new Map(); if (snd.engine) snd.engine.drumsStop(); PAD.grvTook = false; gsGroove.set({ live: null }); snd.playing = false; drawTransport(); showNow(); };
+/* start the song at chord c: the clock is set so that beat c.b of the loop falls on the next bar line (layers and the
+   melody follow the clock, so they're in place too); the chords start at that chord, the drums at that bar line */
+const scGo = (c) => { const e = snd.engine; e.barLineIn(0.15); e.clockOrigin -= c.b * 60 / (e.tempoBpm || 92); e._broadcastTempo();
+  PAD.lastB = null; PAD.tails = new Map(); sndGroove(); sndProg(true, c.k); if (gsGroove.v.live) e.drumsStart(); };
+/* while playing: jump there (what was ringing stops) */
+const scJump = (B) => { if (!snd.playing || !snd.engine) return; if (PAD.rec) recEnd(); const c = scSnap(B), e = snd.engine; SC.from = c.b;
+  sndProg(false); e.drumsStop(); [snd.melody, ...snd.lay.values()].forEach((sy) => sy.panic()); scGo(c); drawScrub(); };
+const stop = () => { if (PAD.listen) { PAD.listen = null; drawListen(); } padRelease(); if (PAD.rec) recEnd(); if (snd.chords) { sndProg(false); [snd.melody, snd.live, ...snd.lay.values()].forEach((sy) => sy.panic()); fxRest(); } PAD.lastB = null; PAD.ghost = null; PAD.fxCur = {}; PAD.lb = {}; PAD.tails = new Map(); if (snd.engine) snd.engine.drumsStop(); PAD.grvTook = false; gsGroove.set({ live: null }); snd.playing = false; drawTransport(); showNow(); };
 /* while playing, edits are heard from the next chord (the studio's progression keeps its place) */
 const sndRefresh = () => { if (!snd.playing) return; sndTones(); sndProg(true); sndGroove();
   const e = snd.engine; if (gsGroove.v.live && !e.drumsPlaying() && !PAD.grvTook) e.drumsStart(); if (!gsGroove.v.live && e.drumsPlaying()) e.drumsStop(); };
@@ -2690,7 +2723,29 @@ const tokLen = (t) => { const m = /:(½|1\/2|0?\.5|1|2|4)$/.exec(t); return m ? 
 const tokMake = (name, len) => len === 1 ? name : name + ':' + (len === 0.5 ? '½' : len);
 const pretty = (name) => { const c = gsChordFromName(name); return c ? gsChordShort(c) : name; };
 
-function drawTransport() { $('play').textContent = snd.playing ? '■ Stop' : '▶ Play'; $('play').setAttribute('aria-pressed', snd.playing ? 'true' : 'false'); }
+function drawScrub() {
+  const box = $('scrub'), cv = $('scrubc'); if (!box || !cur) return; SC.at = performance.now();
+  const dpr = window.devicePixelRatio || 1, w = box.clientWidth, h = box.clientHeight; if (!w || !h) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const cs = scChords(), L = cs.reduce((a, c) => a + c.len, 0) || 16, X = (b) => b / L * w; g.font = '600 12px Archivo, system-ui, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'center';
+  cs.forEach((c, i) => { if (i) { g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(Math.round(X(c.b)), 6, 1, h - 12); }
+    const cw = X(c.len); if (cw > 18) { g.fillStyle = c.b === SC.from ? '#c8d83a' : '#bfb2cc'; g.fillText(c.name, X(c.b) + cw / 2, h / 2); } });
+  /* where Play starts: a pear-green marker; while playing, a white playhead */
+  const fx = X(SC.from); g.fillStyle = '#c8d83a'; g.fillRect(Math.max(0, fx - 1.5), 0, 3, h); g.beginPath(); g.moveTo(fx - 6, 0); g.lineTo(fx + 6, 0); g.lineTo(fx, 8); g.fill();
+  if (snd.playing && snd.engine && !SC.drag) { const B = ((beatNow() % L) + L) % L; g.fillStyle = '#ffffff'; g.fillRect(Math.round(X(B)) - 1, 0, 2, h); }
+  else if (SC.drag && SC.dragB != null) { g.fillStyle = 'rgba(200,216,58,.5)'; g.fillRect(X(SC.dragB) - 1, 0, 2, h); }
+}
+const scBeat = (e) => { const r = $('scrub').getBoundingClientRect(), L = scChords().reduce((a, c) => a + c.len, 0) || 16; return Math.max(0, Math.min(L - 1e-6, (e.clientX - r.left) / r.width * L)); };
+/* v0.22 Hear alone: the strip's track (the melody or a layer) on its own, from the scrub bar's point */
+function drawListen() { const b = $('hear'); if (!b) return; const on = !!PAD.listen && PAD.listen === PAD.sel; b.textContent = on ? '■ Stop' : '▶ Hear alone'; b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+const listen = async () => {
+  if (PAD.listen === PAD.sel) { PAD.listen = null; drawListen(); if (snd.playing) { sndMix(); sndRefresh(); } return; }
+  PAD.listen = PAD.sel; drawListen();
+  if (!snd.playing) { await play(); if (!snd.playing) { PAD.listen = null; drawListen(); return; } } else { const e = snd.engine; sndMix(); sndGroove(); if (!gsGroove.v.live && e.drumsPlaying()) e.drumsStop(); }
+  sndMix();
+};
+function drawTransport() { const k = cur ? cur.id + '|' + cur.chords.mode + '|' + cur.chords.sel : ''; if (k !== SC.key) { SC.key = k; SC.from = 0; } drawScrub(); $('play').textContent = snd.playing ? '■ Stop' : '▶ Play'; $('play').setAttribute('aria-pressed', snd.playing ? 'true' : 'false'); }
 function drawSketch() {
   const s = cur, c = s.chords, p = partOf(), t = toks(p);
   drawTransport();
@@ -2801,6 +2856,11 @@ on('back', 'click', showList);
 on('name', 'change', () => { cur.name = $('name').value.trim().slice(0, 60) || 'Untitled sketch'; $('name').value = cur.name; changed({ quiet: true }); });
 on('more', 'click', () => { $('menu').hidden = !$('menu').hidden; delArm = 0; $('del').textContent = 'Delete sketch'; });
 on('play', 'click', () => { if (snd.playing) stop(); else play(); });
+on('hear', 'click', () => listen());
+on('scrub', 'pointerdown', (e) => { e.preventDefault(); $('scrub').setPointerCapture(e.pointerId); SC.drag = true; SC.dragB = scSnap(scBeat(e)).b; drawScrub(); });
+on('scrub', 'pointermove', (e) => { if (!SC.drag) return; SC.dragB = scSnap(scBeat(e)).b; drawScrub(); });
+const scUp = (e) => { if (!SC.drag) return; SC.drag = false; const B = scSnap(scBeat(e)).b; SC.from = B; SC.dragB = null; if (snd.playing) scJump(B); drawScrub(); };
+on('scrub', 'pointerup', scUp); on('scrub', 'pointercancel', (e) => { SC.drag = false; SC.dragB = null; drawScrub(); });
 on('root', 'change', () => { cur.key.root = Number($('root').value); changed(); });
 on('scale', 'change', () => { cur.key.scale = $('scale').value; changed(); });
 on('tdown', 'click', () => act.tempo(-1)); on('tup', 'click', () => act.tempo(1)); on('tap', 'click', () => act.tap());
@@ -2890,41 +2950,55 @@ const PAD_FX = {
 const FX_IDS = Object.keys(PAD_FX);
 const fxOf = (l) => (l.fx && PAD_FX[l.fx] ? l.fx : 'filter');
 const WK = { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' };
-/* the glitch stage, after Filter + echo, with the drums going in too: in -> Gate -> Stutter -> Reverse (dry/wet) -> Crush
-   (dry/wet) -> master. Each is wired as the studio wires its pedal; one whose processor didn't load is left out. At rest
-   every one passes the sound through unchanged. */
+/* the glitch stage, after Filter + echo, with the drums going in too: in -> Gate -> Stutter -> Reverse -> Crush -> master.
+   Each is a dry/wet pair around the studio's processor, wired as the studio wires its pedal; one whose processor didn't
+   load is left out. At rest every one passes the sound through unchanged. v0.22: a processor is plugged in only while it's
+   needed (glitchIdle), so the phone isn't working four effects nobody is using. */
 const glitchMake = (e) => {
-  const c = e.ctx, G = { inp: c.createGain(), ok: {} }; let at = G.inp;
-  const mix = (node, lvl) => { const a = at, b = c.createGain(), dry = c.createGain(), wet = c.createGain(); wet.gain.value = 0;
-    a.connect(dry); dry.connect(b); a.connect(node); if (lvl) { const l = c.createGain(); l.gain.value = lvl; node.connect(wet); wet.connect(l); l.connect(b); } else { node.connect(wet); wet.connect(b); } at = b; return { dry, wet }; };
+  const c = e.ctx, G = { inp: c.createGain(), ok: {}, st: {} }; let at = G.inp;
+  const stage = (fx, node, lvl) => { const a = at, b = c.createGain(), dry = c.createGain(), wet = c.createGain(); wet.gain.value = 0; a.connect(dry); dry.connect(b);
+    let w = wet; if (lvl) { const l = c.createGain(); l.gain.value = lvl; wet.connect(l); w = l; } w.connect(b); at = b;
+    G.st[fx] = { a, node, dry, wet, on: false, offAt: 0 }; G.ok[fx] = true; G[fx] = node; };
   const P = (n, k) => n.parameters.get(k);
-  if (e.fx2WorkletAvailable) try { const n = G.gate = new AudioWorkletNode(c, 'gs-slicer', WK); P(n, 'depth').value = 0; P(n, 'pattern').value = 0; P(n, 'smooth').value = 0.15; at.connect(n); at = n; G.ok.gate = true; } catch (err) { /* left out */ }
-  if (e.glitchWorkletAvailable) try { const n = G.stutter = gsWireMem(new AudioWorkletNode(c, 'gs-stutter', WK)); P(n, 'hold').value = 0; P(n, 'chance').value = 0; P(n, 'mix').value = 1; at.connect(n); at = n; G.ok.stutter = true; } catch (err) { /* left out */ }
-  if (e.reverseWorkletAvailable) try { const n = G.reverse = gsWireMem(new AudioWorkletNode(c, 'gs-reverse-chunk', { ...WK, processorOptions: { windowMs: 220 } })); G.rev = mix(n); G.ok.reverse = true; } catch (err) { /* left out */ }
-  if (e.glitchWorkletAvailable) try { const n = G.crush = new AudioWorkletNode(c, 'gs-crusher', WK); G.cr = mix(n, 0.8); G.ok.crush = true; } catch (err) { /* left out */ }
+  if (e.fx2WorkletAvailable) try { const n = new AudioWorkletNode(c, 'gs-slicer', WK); P(n, 'depth').value = 0; P(n, 'pattern').value = 0; P(n, 'smooth').value = 0.15; stage('gate', n); } catch (err) { /* left out */ }
+  if (e.glitchWorkletAvailable) try { const n = gsWireMem(new AudioWorkletNode(c, 'gs-stutter', WK)); P(n, 'hold').value = 0; P(n, 'chance').value = 0; P(n, 'mix').value = 1; stage('stutter', n); } catch (err) { /* left out */ }
+  if (e.reverseWorkletAvailable) try { stage('reverse', gsWireMem(new AudioWorkletNode(c, 'gs-reverse-chunk', { ...WK, processorOptions: { windowMs: 220 } }))); } catch (err) { /* left out */ }
+  if (e.glitchWorkletAvailable) try { stage('crush', new AudioWorkletNode(c, 'gs-crusher', WK), 0.8); } catch (err) { /* left out */ }
+  G.rev = G.st.reverse; G.cr = G.st.crush;
   at.connect(e.masterVolume);
   e.tempoNodes = [G.gate, G.stutter].filter(Boolean); e._broadcastTempo();
   return G;
 };
+const glitchPlug = (fx, on) => { const S = snd.glitch && snd.glitch.st[fx]; if (!S || S.on === on) return; S.on = on; S.offAt = 0;
+  try { if (on) { S.a.connect(S.node); S.node.connect(S.wet); } else { S.a.disconnect(S.node); S.node.disconnect(); } } catch (e) { /* already so */ } };
+/* an effect is needed while it's picked in Effects (Stutter and Reverse: while Effects is open), a finger or Hold is on it, or a layer of it is heard; unplugged 1.5 s after */
+const glitchIdle = () => {
+  const G = snd.glitch; if (!G || !cur) return; const now = performance.now(), f = PAD.down && PAD.down.k === 's' ? PAD.down : PAD.held && PAD.held.k === 's' ? PAD.held : null;
+  Object.keys(G.st).forEach((fx) => { const S = G.st[fx];
+    /* Stutter and Reverse play back what they've just heard, so they listen all the time Effects is open */
+    const need = (PAD.mode === 'shape' && (cur.pad.fx === fx || fx === 'stutter' || fx === 'reverse')) || (f && f.fx === fx) || (snd.playing && cur.pad.layers.some((l) => l.k === 's' && fxOf(l) === fx && heard(l.id)));
+    if (need) { S.offAt = 0; glitchPlug(fx, true); } else if (S.on) { if (!S.offAt) S.offAt = now + 1500; else if (now > S.offAt) glitchPlug(fx, false); } });
+};
 /* one glitch effect to where the finger is (xy null = back to rest) */
 const glitchSet = (fx, xy) => {
-  const G = snd.glitch; if (!G || !G.ok[fx]) return;
+  const G = snd.glitch; if (!G || !G.ok[fx]) return; if (xy) glitchPlug(fx, true);
   const t = snd.engine.ctx.currentTime, tc = xy ? 0.01 : 0.04, set = (p, v) => { p.cancelScheduledValues(t); p.setTargetAtTime(v, t, tc); }, P = (n, k) => n.parameters.get(k);
   const band = xy ? Math.min(PAD_FX[fx].bands ? PAD_FX[fx].bands.length - 1 : 0, Math.floor(xy.x * (PAD_FX[fx].bands || []).length)) : null;
   const eqp = (dw, m) => { set(dw.dry.gain, Math.cos(m * Math.PI / 2)); set(dw.wet.gain, Math.sin(m * Math.PI / 2)); };
-  if (fx === 'gate') { if (xy) P(G.gate, 'step').setValueAtTime(band, t); set(P(G.gate, 'depth'), xy ? 0.4 + 0.6 * xy.y : 0); }
+  const S = G.st[fx], whole = () => { set(S.dry.gain, xy ? 0 : 1); set(S.wet.gain, xy ? 1 : 0); }; /* Gate and Stutter: all through the processor while touched */
+  if (fx === 'gate') { whole(); if (xy) P(G.gate, 'step').setValueAtTime(band, t); set(P(G.gate, 'depth'), xy ? 0.4 + 0.6 * xy.y : 0); }
   else if (fx === 'stutter') {
-    const h = P(G.stutter, 'hold'); h.cancelScheduledValues(t);
+    whole(); const h = P(G.stutter, 'hold'); h.cancelScheduledValues(t);
     if (!xy) { h.setValueAtTime(0, t); G.stBand = null; return; }
     P(G.stutter, 'gate').setValueAtTime(1 - 0.7 * xy.y, t);
     /* a new length starts a new repeat: Hold off for a moment, then on (the processor takes a slice when Hold goes on) */
     if (band !== G.stBand) { P(G.stutter, 'division').setValueAtTime(band, t); h.setValueAtTime(0, t); h.setValueAtTime(1, t + 0.008); G.stBand = band; }
   } else if (fx === 'reverse') {
     if (xy) { const ms = Math.round((760 - 640 * xy.x) / 20) * 20; if (ms !== G.revMs) { G.revMs = ms; G.reverse.port.postMessage({ type: 'window', ms }); } }
-    eqp(G.rev, xy ? 0.4 + 0.6 * xy.y : 0);
+    eqp(S, xy ? 0.4 + 0.6 * xy.y : 0);
   } else if (fx === 'crush') {
     if (xy) { P(G.crush, 'rate').setValueAtTime(8000 * Math.pow(600 / 8000, xy.x), t); P(G.crush, 'bits').setValueAtTime(10 - 7 * xy.y, t); }
-    eqp(G.cr, xy ? 0.85 : 0);
+    eqp(S, xy ? 0.85 : 0);
   }
 };
 const fxSet = (fx, xy) => { if (fx === 'filter') shapeSet(xy); else glitchSet(fx, xy); };
@@ -2979,13 +3053,15 @@ const layOf = (id) => (cur.pad.layers.find((l) => l.id === id) || null);
 const layName = (l) => (l.k === 's' ? PAD_FX[fxOf(l)].name : l.nm || skTone(l.prog).name);
 /* who is heard: solo first; then the Notes switch (not for Shape layers); then each track's own mute. 'mel' = the song melody */
 const heard = (id) => {
+  if (PAD.listen) return PAD.listen === id; /* v0.22 Hear alone: just that one, muted or not */
   if (PAD.solo) return PAD.solo === id; const l = id === 'mel' ? null : layOf(id); if (id !== 'mel' && !l) return false;
   if (l && l.dr) return cur.drums.on && !l.mute;
   if (!(l && l.k === 's') && !cur.play.notes) return false; return l ? !l.mute : cur.play.mel;
 };
 const laySyn = (l) => {
-  const key = l.id + '|' + l.prog; let sy = snd.lay.get(key); if (sy) return sy;
-  sy = sndRoute(new GSSynth(snd.engine)); const t = skTone(l.prog); sy.setTone(t, gsToneDefaultCut(t), gsToneDefaultRes(t)); sy.setLevelDb(cur.tones.melody.levelDb);
+  const key = l.id + '|' + l.prog; let sy = snd.lay.get(key);
+  if (sy) { if (!sy.skOn) { sy.toDirect.connect(snd.shape.inp); sy.skOn = true; sy.skOffAt = performance.now() + 4000; } return sy; } /* plugged in again to be heard (layIdle unplugs it later) */
+  sy = sndRoute(new GSSynth(snd.engine)); sy.skOffAt = 0; const t = skTone(l.prog); sy.setTone(t, gsToneDefaultCut(t), gsToneDefaultRes(t)); sy.setLevelDb(cur.tones.melody.levelDb);
   snd.lay.set(key, sy); return sy;
 };
 /* synths of layers that are gone (deleted, undone, another sketch) */
@@ -3108,9 +3184,10 @@ const padGrooveStop = (d) => { if (!d || !d.grv) return; grvCancel(d.grv); d.grv
 /* a single hit now, into the take too */
 const padHit = (ri, vel) => { const e = snd.engine; if (!e || ri < 0) return; const t = e.ctx.currentTime; e._drumPlay(ri, 3, t, vel); const R = PAD.rec; if (R && R.dr) { R.pend.push({ t, m: GS_DRUM_ROWS[ri].gm, vel, hold: 0.1 }); R.fresh++; } };
 function padTick() {
-  padRoll(); padGrooveRun();
+  padRoll(); padGrooveRun(); if (cur) layIdle(); glitchIdle();
   if (!cur || !snd.playing || !snd.loop) { PAD.lastB = null; return; }
   if (tab === 'pad' && !PAD.raf) padAnim();
+  if (performance.now() - SC.at > 66) drawScrub(); /* the scrub bar's playhead */
   const e = snd.engine, lp = snd.loop, spb = 60 / (e.tempoBpm || 92), b = beatNow(), ahead = b + 0.12 / spb, bb = Math.max(0, b);
   if (PAD.rec && b >= PAD.rec.from + PAD.rec.L) recRoll();
   const a = PAD.lastB == null ? bb : PAD.lastB; PAD.lastB = Math.max(a, ahead);
@@ -3233,14 +3310,16 @@ function padGlow(g, w, h) {
         let lo = 1e3, hi = -1e3; l.notes.forEach((q) => { lo = Math.min(lo, q.n); hi = Math.max(hi, q.n); });
         x = hi > lo ? 0.06 + 0.88 * (n.n - lo) / (hi - lo) : 0.5; y = 0.2 + 0.6 * n.v; a = 1 - age / 0.5; r = 9 + 10 * (1 - a);
       } else return;
-      g.globalAlpha = a; g.shadowColor = c; g.shadowBlur = 16; g.fillStyle = c; g.beginPath(); g.arc(x * w, (1 - y) * h, r, 0, Math.PI * 2); g.fill();
+      /* v0.22: the glow is a wider faint disc under the dot (a canvas shadow blur cost the phone too much) */
+      g.fillStyle = c; g.globalAlpha = a * 0.25; g.beginPath(); g.arc(x * w, (1 - y) * h, r * 1.8, 0, Math.PI * 2); g.fill();
+      g.globalAlpha = a; g.beginPath(); g.arc(x * w, (1 - y) * h, r, 0, Math.PI * 2); g.fill();
     });
-    g.globalAlpha = 1; g.shadowBlur = 0;
+    g.globalAlpha = 1;
   }
   /* the finger's trail */
   for (let i = 1; i < T.length; i++) {
     const k = 1 - (now - T[i].at) / TRAIL_MS; if (k <= 0 || T[i].s !== T[i - 1].s) continue; /* a new touch starts a new trail */
-    g.strokeStyle = 'rgba(200,216,58,' + (0.55 * k).toFixed(3) + ')'; g.lineWidth = 4 + 18 * k; g.shadowColor = '#c8d83a'; g.shadowBlur = 12 * k;
+    g.strokeStyle = 'rgba(200,216,58,' + (0.55 * k).toFixed(3) + ')'; g.lineWidth = 4 + 18 * k;
     g.beginPath(); g.moveTo(T[i - 1].x * w, (1 - T[i - 1].y) * h); g.lineTo(T[i].x * w, (1 - T[i].y) * h); g.stroke();
   }
   g.restore();
@@ -3248,8 +3327,9 @@ function padGlow(g, w, h) {
 /* redraw every frame while something moves: the song playing, a trail fading, a finger down */
 const padAnim = () => {
   if (PAD.raf || PAD_CALM.matches || tab !== 'pad' || !cur) return;
-  PAD.raf = requestAnimationFrame(function fr() {
-    PAD.raf = 0; if (tab !== 'pad' || !cur) return; padDraw();
+  PAD.raf = requestAnimationFrame(function fr(ts) {
+    PAD.raf = 0; if (tab !== 'pad' || !cur) return;
+    if (!(ts - (PAD.rafAt || 0) < 30)) { PAD.rafAt = ts; padDraw(); } /* v0.22: about 30 frames a second is plenty, and half the work */
     if (snd.playing || PAD.trail.length || PAD.down) PAD.raf = requestAnimationFrame(fr);
   });
 };
@@ -3313,6 +3393,7 @@ function drawLayers() {
   $('l-mute').textContent = muted ? 'Unmute' : 'Mute'; $('l-mute').setAttribute('aria-pressed', muted);
   $('l-solo').textContent = PAD.solo === PAD.sel ? 'Unsolo' : 'Solo'; $('l-solo').setAttribute('aria-pressed', PAD.solo === PAD.sel);
   $('l-del').hidden = !l; $('l-del').textContent = PAD.delArm && PAD.delArm === PAD.sel ? 'Tap again to delete' : 'Delete layer';
+  drawListen();
   $('strip-title').textContent = l ? 'Layer ' + (cur.pad.layers.indexOf(l) + 1) + ' · ' + layName(l) + ' · ' + l.L / 4 + ' bar' + (l.L === 4 ? '' : 's') : 'Melody';
   $('strip-hint').textContent = l ? (l.k === 's' ? 'An effect layer moves the sound; it has no notes to edit. Mute, solo or delete it above.'
     : l.dr ? 'This layer\'s drum hits, round its own loop. Tap a hit to move it, ▲ ▼ to change the drum, or delete it; tap an empty spot to add one.'
@@ -3612,7 +3693,7 @@ const micStop = async (scan) => {
 on('hum-rec', 'click', () => { if (MIC.stream) micStop(true); else micStart(); });
 
 /* for tests (Playwright reads it); nothing in the page uses it */
-window.skDebug = { snd, store, PAD, NS, MIC, humScan, clean: skClean, file: () => skFile(cur), get cur() { return cur; } };
+window.skDebug = { SC: { get from() { return SC.from; }, chords: () => scChords(), L: () => scChords().reduce((a, c) => a + c.len, 0) }, snd, store, PAD, NS, MIC, humScan, clean: skClean, file: () => skFile(cur), get cur() { return cur; } };
 
 /* ---------- start ---------- */
 store.onList = (note) => { if (!cur) drawList(note); else if (note !== undefined && note) say(note); };
