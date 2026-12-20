@@ -154,7 +154,7 @@ button:disabled{opacity:.4;cursor:default}
 <section id="v-list">
   <header class="band">
     <div class="wrap">
-      <p class="kicker">Peartree Sketch Pad · v0.10.1</p>
+      <p class="kicker">Peartree Sketch Pad · v0.11</p>
       <h1>Your sketches</h1>
       <p class="lede">Catch a song idea: chords, a beat and a sound. Save it as a file for the studio when it's ready.</p>
       <button id="new" type="button" class="big">+ New sketch</button>
@@ -2266,7 +2266,7 @@ Object.assign(MasterAudioEngine.prototype, {
 
 /* app.js: the sketch pad's screens. Sound comes from the studio's own synth and drums (studio.js) on host.js's engine. */
 (() => { /* its own scope: the studio code uses some of the same names */
-const SK_VERSION = 'v0.10.1';
+const SK_VERSION = 'v0.11';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const use = (name) => (window.claude && window.claude.use) ? window.claude.use(name).catch(() => null) : Promise.resolve(null);
@@ -2899,7 +2899,7 @@ on('n-tidy', 'click', () => { const { lp, base, vis } = nsView(); if (!vis.lengt
    The studio's pitch tracker (gsTrackPitch) runs over the recording every 20 ms; each pitch is snapped to the key
    (gsSnapMidi), runs of the same note become notes, blips are dropped, the octave is moved to the pad's range, and the
    notes are placed from the start of what Play plays, on sixteenths at the sketch's tempo. The audio isn't kept. */
-const HUM = { hop: 0.02, maxSec: 90, busy: false };
+const HUM = { hop: 0.02, maxSec: 90, busy: false, stick: 0.35, minSec: 0.12 };
 const humNotes = async (x, sr, onProgress) => {
   const D = sr > 32000 ? 2 : 1, win = (512 + Math.floor(sr / D / 62) + 4) * D, hop = Math.round(sr * HUM.hop), fr = [];
   for (let i = win, k = 0; i <= x.length; i += hop, k++) {
@@ -2909,9 +2909,19 @@ const humNotes = async (x, sr, onProgress) => {
   }
   const peak = fr.reduce((a, f) => Math.max(a, f.rms), 0), floor = Math.max(0.002, peak * 0.08);
   const ok = fr.map((f) => f.mf !== null && f.c >= 0.8 && f.rms >= floor && f.mf >= 36 && f.mf <= 96);
-  /* a median of 5 voiced frames smooths wobble and stray octave jumps */
-  const sm = fr.map((f, i) => { if (!ok[i]) return null; const w = []; for (let j = i - 2; j <= i + 2; j++) if (ok[j]) w.push(fr[j].mf); w.sort((a, b) => a - b); return w[w.length >> 1]; });
-  const sn = sm.map((m) => m === null ? null : gsSnapMidi(m, cur.key.root, cur.key.scale));
+  /* v0.11 (owner: too many tiny notes): a steadier reading of a real voice, which wobbles, scoops into notes and slides
+     between them. 1. A median of up to 7 voiced frames smooths vibrato and stray octave jumps. 2. Stickiness: the note
+     only changes when the pitch is clearly nearer the next note of the key (by HUM.stick semitones), not on a wobble
+     across the boundary. 3. Runs shorter than HUM.minSec are folded into the note next to them (a scoop or a slide), or
+     dropped when alone. 4. Pieces of one note with a short gap are joined. */
+  const sm = fr.map((f, i) => { if (!ok[i]) return null; const w = []; for (let j = i - 3; j <= i + 3; j++) if (ok[j]) w.push(fr[j].mf); w.sort((a, b) => a - b); return w[w.length >> 1]; });
+  let curN = null, gap = 0;
+  const sn = sm.map((m) => {
+    if (m === null) { if (++gap > 2) curN = null; return null; } gap = 0;
+    const s2 = gsSnapMidi(m, cur.key.root, cur.key.scale);
+    if (curN === null || Math.abs(m - curN) - Math.abs(m - s2) > HUM.stick) curN = s2;
+    return curN;
+  });
   let segs = [], s = null;
   sn.forEach((n, i) => {
     if (s && n === s.n) { s.b = i; return; }
@@ -2919,8 +2929,14 @@ const humNotes = async (x, sr, onProgress) => {
     if (s) segs.push(s); s = n === null ? null : { n, a: i, b: i };
   });
   if (s) segs.push(s);
-  segs = segs.filter((q) => q.b - q.a + 1 >= 3); /* under 60 ms: a slide or a blip */
-  const out = []; segs.forEach((q) => { const p = out[out.length - 1]; if (p && p.n === q.n && q.a - p.b <= 3) p.b = q.b; else out.push({ ...q }); });
+  const minF = Math.max(3, Math.round(HUM.minSec / HUM.hop)), len = (q) => q.b - q.a + 1;
+  for (let k = 0; k < segs.length; k++) { /* fold short runs into the longer neighbour that touches them */
+    const q = segs[k]; if (len(q) >= minF) continue;
+    const p = segs[k - 1], nx = segs[k + 1], pOk = p && q.a - p.b <= 3, nOk = nx && nx.a - q.b <= 3;
+    if (pOk && (!nOk || len(p) >= len(nx))) p.b = q.b; else if (nOk) nx.a = q.a;
+    segs.splice(k, 1); k--;
+  }
+  const out = []; segs.forEach((q) => { const p = out[out.length - 1]; if (p && p.n === q.n && q.a - p.b <= 5) p.b = q.b; else out.push({ ...q }); });
   if (!out.length) return [];
   const mid = out.map((q) => q.n).sort((a, b) => a - b)[out.length >> 1], cols = padCols(), shift = 12 * Math.round(((cols[0] + cols[cols.length - 1]) / 2 - mid) / 12);
   /* s: seconds from the start of the recording (a frame's middle), l: seconds long */
